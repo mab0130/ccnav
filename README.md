@@ -65,6 +65,7 @@ ccnav new myapp        new project: make <projects folder>/myapp, git init, star
 ccnav refresh          update token and cost totals from changed transcripts, then print them
 ccnav cost             print the totals from the last refresh
 ccnav cost --since 7d  the same, for the last 7 days only (--daily adds a per-day table)
+ccnav --version        print the installed version (also -v)
 ```
 
 ## Start one here
@@ -108,7 +109,7 @@ ccnav new myapp --codex           skips the agent question; other arguments go t
 ccnav new --projects-dir ~/code   change the projects folder (on its own, just saves it)
 ```
 
-The first `ccnav new` asks which folder to create projects in (enter takes `~/Projects`)
+The first `ccnav new` asks which folder to create projects in (enter takes `~/Apps`)
 and saves the answer as `projectsDir` in `~/.ccnav/config.json` (or `$CCNAV_HOME/config.json`).
 It never reuses a folder: if `myapp` already exists it stops, so `cd` there and use
 `ccnav here` instead. The name has to be a single folder name that works on every OS, so

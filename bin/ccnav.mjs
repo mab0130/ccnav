@@ -7,6 +7,12 @@ import { CACHE_FILE, attachUsage, contextLabel, loadUsageCache, money, parseSinc
 
 const args = process.argv.slice(2);
 
+// Only as the first argument, so `-v` meant for the agent still reaches it.
+if (args[0] === '--version' || args[0] === '-v') {
+  console.log(JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
+  process.exit(0);
+}
+
 if (args.includes('-h') || args.includes('--help')) {
   console.log(`ccnav - Claude Codex Navigator: pick a Claude Code or Codex session
 and resume it in its own directory
@@ -33,6 +39,7 @@ usage:
       --daily            (refresh or cost) add a cost-per-day table
   ccnav --install-shell  add a shell function (PowerShell, zsh, bash or fish) so
                          your shell is left in the session's directory afterwards
+  ccnav --version        print the installed version (also -v)
 
 Any other arguments are passed to the agent (e.g. ccnav --model opus).`);
   process.exit(0);
@@ -79,7 +86,7 @@ if (args[0] === 'new') {
   const fail = message => { console.error(message); process.exit(1); };
   const rest = args.slice(1);
   const d = rest.indexOf('--projects-dir');
-  if (d >= 0 && !rest[d + 1]) fail('--projects-dir needs a folder, e.g. ccnav new --projects-dir ~/Projects');
+  if (d >= 0 && !rest[d + 1]) fail('--projects-dir needs a folder, e.g. ccnav new --projects-dir ~/Apps');
   const named = AGENTS.find(a => rest.includes(`--${a}`));
   const others = rest.filter((a, i) => (d < 0 || (i !== d && i !== d + 1)) && a !== '--' && !AGENTS.some(x => a === `--${x}`));
   // The first bare word is the name; anything else goes to the agent, as with `here`.

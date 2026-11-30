@@ -556,6 +556,18 @@ test('`ccnav new` creates nothing until it can start, and never reuses a folder'
   assert.match(r.stderr, /cannot contain/);
 });
 
+test('`ccnav --version` prints the package version', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const bin = fileURLToPath(new URL('../bin/ccnav.mjs', import.meta.url));
+  const { version } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  for (const flag of ['--version', '-v']) {
+    const r = spawnSync(process.execPath, [bin, flag], { encoding: 'utf8', input: '' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), version);
+  }
+});
+
 test('`ccnav here` starts nothing when there is no terminal and no named agent', async () => {
   const { spawnSync } = await import('node:child_process');
   const { fileURLToPath } = await import('node:url');

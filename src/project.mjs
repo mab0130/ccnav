@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { CCNAV_HOME } from './usage.mjs';
 
 export const CONFIG_FILE = path.join(CCNAV_HOME, 'config.json');
-export const DEFAULT_PROJECTS_DIR = path.join(os.homedir(), 'Projects');
+export const DEFAULT_PROJECTS_DIR = path.join(os.homedir(), 'Apps');
 
 // A missing file is an empty config; an unreadable one throws rather than being overwritten.
 export function loadConfig() {
