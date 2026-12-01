@@ -81,16 +81,16 @@ if (args[0] === 'here') {
 
 // `ccnav new [name]`: a new folder in the saved projects folder, git init, then `here` in it.
 // Everything that can stop it is asked or checked before the folder is made, so a "no" leaves nothing behind.
-if (args[0] === 'new') {
+// From the picker (`N`), the arguments are the agent's passthrough, so none of them is taken as the name.
+async function newProject(rest, { nameFromArgs = true } = {}) {
   const { CONFIG_FILE, DEFAULT_PROJECTS_DIR, expandDir, gitInit, loadConfig, projectNameProblem, saveConfig } = await import('../src/project.mjs');
   const fail = message => { console.error(message); process.exit(1); };
-  const rest = args.slice(1);
   const d = rest.indexOf('--projects-dir');
   if (d >= 0 && !rest[d + 1]) fail('--projects-dir needs a folder, e.g. ccnav new --projects-dir ~/Apps');
   const named = AGENTS.find(a => rest.includes(`--${a}`));
   const others = rest.filter((a, i) => (d < 0 || (i !== d && i !== d + 1)) && a !== '--' && !AGENTS.some(x => a === `--${x}`));
   // The first bare word is the name; anything else goes to the agent, as with `here`.
-  const nameArg = others[0] && !others[0].startsWith('-') ? others[0] : null;
+  const nameArg = nameFromArgs && others[0] && !others[0].startsWith('-') ? others[0] : null;
   const extra = nameArg ? others.slice(1) : others;
   const tty = process.stdin.isTTY;
   let config;
@@ -139,6 +139,8 @@ if (args[0] === 'new') {
   console.log(`\u2192 ${provider.command} ${argv.join(' ')}\n`);
   process.exit(await launchAgent(provider.command, dir, argv));
 }
+
+if (args[0] === 'new') await newProject(args.slice(1));
 
 // `--since 7d` / `--since 2026-11-01` and `--daily`, shared by refresh and cost.
 function reportOptions() {
@@ -225,6 +227,8 @@ await app.waitUntilExit();
 
 if (!choice) process.exit(0);
 const { action, session } = choice;
+
+if (action === 'new-project') await newProject(passthrough, { nameFromArgs: false });
 
 // Switching agent: the conversation goes to a handoff file and a new session in the other agent reads it.
 if (action === 'switch') {

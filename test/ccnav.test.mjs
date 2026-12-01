@@ -250,6 +250,18 @@ test('Enter hands the selected session to onChoose', async () => {
   t.unmount();
 });
 
+test('N asks for a new project, n and w still act on the selected session', async () => {
+  for (const [key, action] of [['N', 'new-project'], ['n', 'new'], ['w', 'switch']]) {
+    let chosen;
+    const t = render(React.createElement(App, { sessions: listSessions(), onChoose: c => { chosen = c; } }));
+    await wait();
+    t.stdin.write(key); await wait();
+    assert.equal(chosen?.action, action, key);
+    assert.equal(Boolean(chosen.session), action !== 'new-project', key);
+    t.unmount();
+  }
+});
+
 test('context size comes from the last request in the tail, for both agents', () => {
   const byId = Object.fromEntries(listSessions().map(s => [s.id, s]));
   assert.equal(byId.cccc.model, 'claude-opus-5-5');

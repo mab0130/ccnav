@@ -128,6 +128,7 @@ your shell ends up in the new project when the agent exits.
 | t | resume in a new terminal tab (picker stays open) |
 | f | fork (resume under a new session id) |
 | n | new session in that directory, with the same agent |
+| N | new project, as `ccnav new` (asks for the name and agent) |
 | w | switch agent: continue the conversation in the other agent (see below) |
 | o | open the directory in Explorer, Finder or the Linux file manager |
 | c | copy the session id |
