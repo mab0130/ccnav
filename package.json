@@ -1,6 +1,6 @@
 {
   "name": "ccnav",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "Coding agent session navigator - pick a Claude Code, Codex or Grok session and resume it in its directory",
   "scripts": {
     "test": "node --test test/ccnav.test.mjs"
