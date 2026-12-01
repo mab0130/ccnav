@@ -108,8 +108,10 @@ export async function launchAgent(cmd, cwd, args) {
 // Resolves the trimmed answer, or null when stdin closed without one (ctrl-D, a closed pipe).
 // Resolving on 'close' rather than only in the callback keeps the promise from hanging on EOF.
 // Answers are lowercased unless keepCase is set, for names and paths.
+// Ink unrefs stdin when the picker closes, which would let Node exit mid-question, so it is ref'd again.
 export function askUser(question, { keepCase = false } = {}) {
   return new Promise(resolve => {
+    process.stdin.ref?.();
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
     let answer = null;
     rl.question(question, a => { answer = String(a).trim(); if (!keepCase) answer = answer.toLowerCase(); rl.close(); });

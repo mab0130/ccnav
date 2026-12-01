@@ -648,6 +648,26 @@ test('switching agent hands over the conversation as text, in order, without the
   assert.doesNotMatch(prompt, /[\r\n"%!^&|<>]|[^\x20-\x7e]/);
 });
 
+// Regression: after the picker closed, `N` asked for a name and Node exited at once ("unsettled
+// top-level await"), because Ink leaves stdin unref'd. The answer here arrives only after a pause.
+test('a question asked after the picker waits for the answer', async () => {
+  const { spawn } = await import('node:child_process');
+  const { pathToFileURL } = await import('node:url');
+  const platform = pathToFileURL(path.resolve('src/platform.mjs')).href;
+  const script = `const { askUser } = await import(${JSON.stringify(platform)});
+    process.stdin.unref(); // what Ink does when it exits
+    console.log('ANSWER=' + await askUser('name? ', { keepCase: true }));`;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['pipe', 'pipe', 'pipe'] });
+  let out = '', err = '';
+  child.stdout.on('data', d => { out += d; });
+  child.stderr.on('data', d => { err += d; });
+  setTimeout(() => child.stdin.end('MyApp\n'), 500);
+  const code = await new Promise(done => child.on('close', done));
+  assert.doesNotMatch(err, /unsettled top-level await/);
+  assert.equal(code, 0, err);
+  assert.match(out, /ANSWER=MyApp/);
+});
+
 test('`ccnav --version` prints the package version', async () => {
   const { spawnSync } = await import('node:child_process');
   const { fileURLToPath } = await import('node:url');
