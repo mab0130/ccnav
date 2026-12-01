@@ -128,6 +128,7 @@ your shell ends up in the new project when the agent exits.
 | t | resume in a new terminal tab (picker stays open) |
 | f | fork (resume under a new session id) |
 | n | new session in that directory, with the same agent |
+| w | switch agent: continue the conversation in the other agent (see below) |
 | o | open the directory in Explorer, Finder or the Linux file manager |
 | c | copy the session id |
 | / | filter titles, paths, branches and prompts; Tab switches to full-transcript search |
@@ -138,6 +139,31 @@ your shell ends up in the new project when the agent exits.
 | q / Esc | quit |
 
 `◆` in cyan marks a Claude Code session, `●` in green a Codex one.
+
+## Switch agent
+
+`w` takes the selected session to the other agent, Claude Code to Codex or Codex to
+Claude Code. Neither can resume the other's sessions, so this is a handoff, not a resume.
+ccnav writes the conversation out as text and starts a **new** session in the other agent,
+in the same directory, with a first prompt telling it to read that file and carry on:
+
+```
+Fix the flaky test - continuing a Claude Code session. Read `~/.ccnav/handoffs/claude-<id>-<time>.md`
+for the conversation so far, then pick up where it left off.
+```
+
+The file has what you typed, the agent's replies, and one line per tool call (`Bash: npm test`).
+It leaves out tool output, thinking, subagents and injected system text, so the new agent
+learns the current state from the files, not from old output. Long conversations keep
+the first prompt and the newest messages, up to about 100K characters (roughly 25K tokens).
+The file says how many messages were left out and where the full transcript is. Handoff
+files live in `~/.ccnav/handoffs/` (or `$CCNAV_HOME/handoffs/`), never in the project, so
+they don't end up in a commit. Delete them whenever you like.
+
+The new session starts with normal permission prompts. The original session is left
+untouched, so you can switch back by resuming it. Arguments given to ccnav still go to the
+agent, so `ccnav --model opus` then `w` on a Claude session passes `--model opus` to Codex,
+which won't know that model.
 
 ## Where sessions come from
 

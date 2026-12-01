@@ -556,6 +556,86 @@ test('`ccnav new` creates nothing until it can start, and never reuses a folder'
   assert.match(r.stderr, /cannot contain/);
 });
 
+test('switching agent hands over the conversation as text, in order, without the noise', async () => {
+  const claude = await import('../src/providers/claude.mjs');
+  const codex = await import('../src/providers/codex.mjs');
+  const dir = fs.mkdtempSync(path.join(root, 'handoff-'));
+  const jsonl = (name, records) => {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, records.map(r => JSON.stringify(r)).join('\n') + '\n');
+    return file;
+  };
+  const say = (uuid, content, extra = {}) => ({ type: 'user', uuid, message: { role: 'user', content }, ...extra });
+  const reply = (uuid, block, extra = {}) => ({ type: 'assistant', uuid, message: { id: 'm1', model: 'claude-opus-5-5', content: [block] }, ...extra });
+  const claudeFile = jsonl('claude.jsonl', [
+    say('u1', 'fix the <b>flaky</b> test<system-reminder>injected</system-reminder>'),
+    say('u2', [{ type: 'text', text: 'Caveat: meta' }], { isMeta: true }),
+    reply('a1', { type: 'thinking', thinking: 'secret thoughts' }),
+    reply('a2', { type: 'text', text: 'Looking at it.' }),
+    reply('a2', { type: 'text', text: 'Looking at it.' }), // the same record written twice
+    reply('a3', { type: 'tool_use', name: 'Bash', input: { command: 'npm   test\n-- --grep flaky', description: 'run' } }),
+    say('u3', [{ type: 'tool_result', content: 'TOOL OUTPUT' }], { toolUseResult: {} }),
+    reply('a4', { type: 'text', text: 'side quest' }, { isSidechain: true }),
+    say('u4', 'This session is being continued... summary', { isCompactSummary: true }),
+    reply('a5', { type: 'text', text: 'No response requested.' }, { message: { model: '<synthetic>', content: [{ type: 'text', text: 'x' }] } }),
+    say('u5', [{ type: 'text', text: 'now this' }, { type: 'image', source: {} }]),
+    reply('a6', { type: 'text', text: 'Fixed.' }),
+  ]);
+  assert.deepEqual(await claude.readConversation({ file: claudeFile }), [
+    { role: 'user', text: 'fix the  test' },
+    { role: 'assistant', text: 'Looking at it.' },
+    { role: 'tool', text: 'Bash: npm test -- --grep flaky' },
+    { role: 'user', text: 'now this\n[1 image attached]' },
+    { role: 'assistant', text: 'Fixed.' },
+  ]);
+
+  const item = payload => ({ type: 'response_item', payload });
+  const msg = (role, type, text) => item({ type: 'message', role, content: [{ type, text }] });
+  const codexFile = jsonl('codex.jsonl', [
+    { type: 'session_meta', payload: { id: 'cx', cwd: dir } },
+    msg('developer', 'input_text', 'you are codex'),
+    msg('user', 'input_text', '<environment_context><cwd>x</cwd></environment_context>'),
+    msg('user', 'input_text', 'add a flag'),
+    { type: 'event_msg', payload: { type: 'agent_message', message: 'On it.' } },
+    msg('assistant', 'output_text', 'On it.'),
+    item({ type: 'custom_tool_call', name: 'exec', input: 'rg --files\n| head' }),
+    item({ type: 'custom_tool_call_output', output: 'TOOL OUTPUT' }),
+    item({ type: 'function_call', name: 'shell', arguments: JSON.stringify({ command: ['git', 'status'] }) }),
+    msg('assistant', 'output_text', 'Done.'),
+  ]);
+  const codexEntries = await codex.readConversation({ file: codexFile });
+  assert.deepEqual(codexEntries, [
+    { role: 'user', text: 'add a flag' },
+    { role: 'assistant', text: 'On it.' },
+    { role: 'tool', text: 'exec: rg --files | head' },
+    { role: 'tool', text: 'shell: git status' },
+    { role: 'assistant', text: 'Done.' },
+  ]);
+
+  const { HANDOFF_DIR, handoffMarkdown, handoffPrompt, writeHandoff } = await import('../src/handoff.mjs');
+  const s = { agent: 'codex', id: 'cx', cwd: dir, file: codexFile, title: 'Add a "--fast" flag & more 100% ✓', created: new Date(0), lastUsed: new Date(0) };
+  const md = handoffMarkdown(s, codexEntries);
+  assert.match(md, /^# Conversation handed over from Codex/);
+  assert.ok(md.includes(`Full transcript: ${codexFile}`));
+  assert.match(md, /## User\n\nadd a flag\n\n## Codex\n\nOn it\.\n\nTool calls:\n- exec: rg --files \| head\n- shell: git status\n\n## Codex\n\nDone\./);
+  assert.doesNotMatch(md, /TOOL OUTPUT|you are codex|environment_context/);
+
+  // Over budget: the first prompt and the newest messages stay, and the gap is counted.
+  const many = [{ role: 'user', text: 'FIRST' }, ...Array.from({ length: 50 }, (_, i) => ({ role: i % 2 ? 'user' : 'assistant', text: `msg${i} ${'x'.repeat(100)}` }))];
+  const capped = handoffMarkdown(s, many, { budget: 1000 });
+  assert.match(capped, /## User\n\nFIRST\n\n\[\.\.\. \d+ earlier messages left out/);
+  assert.match(capped, /msg49/);
+  assert.doesNotMatch(capped, /msg0 /);
+
+  const file = writeHandoff(s, md);
+  assert.equal(path.dirname(file), HANDOFF_DIR);
+  assert.ok(file.startsWith(process.env.CCNAV_HOME));
+  const prompt = handoffPrompt(s, file);
+  assert.ok(prompt.startsWith('Add a --fast flag more 100 - continuing a Codex session. Read `'), prompt);
+  assert.ok(prompt.includes(file));
+  assert.doesNotMatch(prompt, /[\r\n"%!^&|<>]|[^\x20-\x7e]/);
+});
+
 test('`ccnav --version` prints the package version', async () => {
   const { spawnSync } = await import('node:child_process');
   const { fileURLToPath } = await import('node:url');

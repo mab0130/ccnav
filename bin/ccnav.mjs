@@ -226,6 +226,24 @@ await app.waitUntilExit();
 if (!choice) process.exit(0);
 const { action, session } = choice;
 
+// Switching agent: the conversation goes to a handoff file and a new session in the other agent reads it.
+if (action === 'switch') {
+  const { AGENT_NAMES, handoffMarkdown, handoffPrompt, writeHandoff } = await import('../src/handoff.mjs');
+  const target = PROVIDERS[AGENTS.find(a => a !== session.agent)];
+  if (!await ensureAgent(target.command)) process.exit(127);
+  console.log(`\nReading the ${AGENT_NAMES[session.agent]} transcript (${humanSize(session.size)})...`);
+  let entries;
+  try { entries = await providerOf(session).readConversation(session); }
+  catch (error) { console.error(`could not read ${session.file}: ${error.message}`); process.exit(1); }
+  if (!entries.some(e => e.role === 'user')) { console.error('Nothing to hand over: the session has no prompts in it.'); process.exit(1); }
+  const file = writeHandoff(session, handoffMarkdown(session, entries));
+  // The prompt goes first, so an option in passthrough that takes several values cannot swallow it.
+  const argv = [handoffPrompt(session, file), ...target.launchArgs('new', session, passthrough)];
+  reportCwd(session.cwd);
+  console.log(`Handoff written to ${file}\n\n→ ${session.cwd}\n→ ${target.command} ${argv.map(a => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}\n`);
+  process.exit(await launchAgent(target.command, session.cwd, argv));
+}
+
 const provider = providerOf(session);
 const agentArgs = provider.launchArgs(action, session, passthrough);
 

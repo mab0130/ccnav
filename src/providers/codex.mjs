@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { forEachRecord, humanText, readEnds } from '../jsonl.mjs';
 import { addTally, contextWindow, dayOf, emptyTally, fingerprint, tallyKey } from '../usage.mjs';
+import { toolLine } from '../handoff.mjs';
 
 export const agent = 'codex';
 export const command = 'codex';
@@ -177,6 +178,25 @@ function addUsage(byModel, model, u, requests) {
     requests,
   };
   addTally(byModel, tallyKey(model, { prompt: requests ? u.input_tokens || 0 : 0 }), t);
+}
+
+// The conversation as text, for handing it to the other agent. Only response_item records are read,
+// since event_msg repeats the same messages. Developer messages and tool output are left out.
+export async function readConversation(s) {
+  const out = [];
+  await forEachRecord(s.file, ['"response_item"'], r => {
+    const p = r.payload;
+    if (r.type !== 'response_item' || !p) return;
+    if (p.type === 'message' && (p.role === 'user' || p.role === 'assistant')) {
+      const raw = (Array.isArray(p.content) ? p.content : [])
+        .filter(c => c.type === 'input_text' || c.type === 'text' || c.type === 'output_text').map(c => c.text).join('\n\n');
+      const text = p.role === 'user' ? humanText(raw) : raw.trim();
+      if (text) out.push({ role: p.role, text });
+    } else if (p.type === 'custom_tool_call' || p.type === 'function_call' || p.type === 'local_shell_call') {
+      out.push({ role: 'tool', text: toolLine(p.name || 'shell', p.input ?? p.arguments ?? p.action) });
+    }
+  });
+  return out;
 }
 
 export function launchArgs(action, session, passthrough = []) {

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { forEachRecord, humanText, jsonlFilesUnder, readEnds } from '../jsonl.mjs';
 import { addTally, contextWindow, dayOf, fingerprint, tallyKey } from '../usage.mjs';
+import { toolLine } from '../handoff.mjs';
 
 export const agent = 'claude';
 export const command = 'claude';
@@ -139,6 +140,31 @@ export async function scanUsage(s) {
     addTally(byDay[day] ||= {}, tallyKey(m.model || 'unknown', { prompt, fast: u.speed === 'fast' }), t);
   }
   return byDay;
+}
+
+// The conversation as text, for handing it to the other agent: what was typed, the replies and one
+// line per tool call. Tool output, thinking, sidechains, compaction summaries and meta messages are left out.
+export async function readConversation(s) {
+  const out = [];
+  const seen = new Set();
+  await forEachRecord(s.file, ['"type":"user"', '"type":"assistant"'], r => {
+    if (r.isSidechain || r.isMeta || r.isCompactSummary) return;
+    if (r.uuid) { if (seen.has(r.uuid)) return; seen.add(r.uuid); }
+    const c = r.message?.content;
+    if (r.type === 'user') {
+      const blocks = typeof c === 'string' ? [{ type: 'text', text: c }] : Array.isArray(c) ? c : [];
+      const text = humanText(blocks.filter(b => b.type === 'text').map(b => b.text).join('\n\n'));
+      const images = blocks.filter(b => b.type === 'image').length;
+      const note = images ? `[${images} image${images === 1 ? '' : 's'} attached]` : '';
+      if (text || note) out.push({ role: 'user', text: [text, note].filter(Boolean).join('\n') });
+    } else if (r.type === 'assistant' && Array.isArray(c) && r.message.model !== '<synthetic>') {
+      for (const b of c) {
+        if (b.type === 'text' && b.text?.trim()) out.push({ role: 'assistant', text: b.text.trim() });
+        else if (b.type === 'tool_use' || b.type === 'server_tool_use') out.push({ role: 'tool', text: toolLine(b.name, b.input) });
+      }
+    }
+  });
+  return out;
 }
 
 export function launchArgs(action, session, passthrough = []) {

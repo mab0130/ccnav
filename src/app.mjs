@@ -236,6 +236,7 @@ export function App({ sessions: initialSessions, onChoose, passthrough = [], ref
     else if (key.return) choose('resume');
     else if (input === 'f') choose('fork');
     else if (input === 'n') choose('new');
+    else if (input === 'w') choose('switch');
     else if (input === 't' && sel && requireDir()) {
       try {
         const p = providerOf(sel);
@@ -348,6 +349,6 @@ export function App({ sessions: initialSessions, onChoose, passthrough = [], ref
     prompt,
     message ? h(Text, { color: message.color, wrap: 'truncate' }, message.text) : null,
     h(Text, { dimColor: true, wrap: 'truncate' },
-      '↑↓ move  [ ] prev/next dir  tab agent  enter resume  t new tab  f fork  n new here  o open dir  c copy id  / filter  s sort  x archive  X archive old  a scratch  q quit'),
+      '↑↓ move  [ ] prev/next dir  tab agent  enter resume  t new tab  f fork  n new here  w switch agent  o open dir  c copy id  / filter  s sort  x archive  X archive old  a scratch  q quit'),
   );
 }
