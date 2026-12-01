@@ -172,3 +172,14 @@ export function launchArgs(action, session, passthrough = []) {
   if (action === 'new') return [...passthrough];
   return ['--resume', session.id, ...passthrough];
 }
+
+// Archived sessions, for the setup screen: <project>/<id>.jsonl under the archive.
+export function archivedCount() {
+  let n = 0;
+  try {
+    for (const d of fs.readdirSync(ARCHIVE_ROOT, { withFileTypes: true })) {
+      if (d.isDirectory()) n += fs.readdirSync(path.join(ARCHIVE_ROOT, d.name)).filter(f => f.endsWith('.jsonl')).length;
+    }
+  } catch { /* no archive yet */ }
+  return n;
+}

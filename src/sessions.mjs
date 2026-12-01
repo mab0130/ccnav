@@ -1,8 +1,9 @@
 import os from 'node:os';
 import * as claude from './providers/claude.mjs';
 import * as codex from './providers/codex.mjs';
+import * as grok from './providers/grok.mjs';
 
-export const PROVIDERS = { claude, codex };
+export const PROVIDERS = { claude, codex, grok };
 export const AGENTS = Object.keys(PROVIDERS);
 
 const reportError = (agent, file, error) =>

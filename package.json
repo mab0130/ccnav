@@ -1,7 +1,7 @@
 {
   "name": "ccnav",
   "version": "1.4.2",
-  "description": "Claude Codex Navigator - pick a Claude Code or Codex session and resume it in its directory",
+  "description": "Coding agent session navigator - pick a Claude Code, Codex or Grok session and resume it in its directory",
   "scripts": {
     "test": "node --test test/ccnav.test.mjs"
   },
@@ -10,7 +10,8 @@
     "claude-code",
     "tui",
     "cli",
-    "codex"
+    "codex",
+    "grok"
   ],
   "author": "Michael Brown (https://github.com/mab0130)",
   "license": "MIT",

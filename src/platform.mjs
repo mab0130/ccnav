@@ -3,14 +3,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import crossSpawn from 'cross-spawn';
 
 export const IS_WIN = process.platform === 'win32';
 export const IS_MAC = process.platform === 'darwin';
 
-const has = cmd => IS_WIN
+// A full path (Grok's own binary) is checked directly; `where` only takes names.
+const has = cmd => path.isAbsolute(cmd) ? fs.existsSync(cmd) : IS_WIN
   ? spawnSync('where', [cmd], { stdio: 'ignore' }).status === 0
   : spawnSync('sh', ['-c', `command -v ${cmd}`], { stdio: 'ignore' }).status === 0;
 
@@ -47,7 +48,12 @@ export const INSTALL_PKG = {
   claude: '@anthropic-ai/claude-code',
   codex: '@openai/codex',
 };
-const hint = cmd => INSTALL_PKG[cmd] ? ` Install it: npm install -g ${INSTALL_PKG[cmd]}` : '';
+// Agents not on npm install from their own script; ccnav prints that rather than piping it into a shell.
+export const INSTALL_SCRIPT = {
+  grok: IS_WIN ? 'irm https://x.ai/cli/install.ps1 | iex' : 'curl -fsSL https://x.ai/cli/install.sh | bash',
+};
+const hint = cmd => INSTALL_PKG[cmd] ? ` Install it: npm install -g ${INSTALL_PKG[cmd]}`
+  : INSTALL_SCRIPT[cmd] ? ` Install it: ${INSTALL_SCRIPT[cmd]}` : '';
 
 // Before the agent takes over the terminal, ccnav must stop reading it. Ink only turns raw mode off
 // and detaches its listener; the stream keeps reading, and on Windows that leaves a ReadConsole call
@@ -126,7 +132,7 @@ export async function ensureAgent(cmd) {
 
   const pkg = INSTALL_PKG[cmd];
   if (!pkg) {
-    console.error(`${cmd} was not found on PATH.`);
+    console.error(`${cmd} was not found${path.isAbsolute(cmd) ? '' : ' on PATH'}.${hint(path.basename(cmd, path.extname(cmd)))}`);
     return false;
   }
   // Without a terminal there is nobody to answer the prompt (e.g. piped output).
@@ -200,7 +206,7 @@ export function openInNewTab(cmd, cwd, args, title = cmd) {
     return 'Windows Terminal tab';
   }
 
-  const shellCmd = `cd ${shq(cwd)} && ${cmd} ${args.map(shq).join(' ')}`;
+  const shellCmd = `cd ${shq(cwd)} && ${shq(cmd)} ${args.map(shq).join(' ')}`;
   const term = process.env.TERM_PROGRAM || '';
 
   if (term === 'WezTerm' && has('wezterm')) {
@@ -305,7 +311,7 @@ ccnav() {
 `;
 
 const FISH_FN = `
-function ccnav --description 'Resume a Claude Code or Codex session in its directory'
+function ccnav --description 'Resume a Claude Code, Codex or Grok session in its directory'
     if not command -q ccnav
         echo "ccnav: not installed on this machine" >&2; return 1
     end
@@ -333,6 +339,39 @@ function shellTarget() {
   }
   // macOS login shells read .bash_profile; Linux interactive shells read .bashrc.
   return { shell: 'bash', file: path.join(os.homedir(), IS_MAC ? '.bash_profile' : '.bashrc'), body: POSIX_FN };
+}
+
+// ---- the setup screen: what is installed, checked in the background so the picker never waits ----
+
+const runQuiet = (file, argv) => new Promise(resolve => {
+  execFile(file, argv, { encoding: 'utf8', timeout: 20000, windowsHide: true }, (error, stdout) => resolve(error ? null : String(stdout)));
+});
+
+// Where an agent's command resolves to, and the first line of its --version. Nulls when it is missing.
+export async function probeAgent(cmd) {
+  let found = null;
+  if (path.isAbsolute(cmd)) found = fs.existsSync(cmd) ? cmd : null;
+  else {
+    const out = await runQuiet(IS_WIN ? 'where' : 'sh', IS_WIN ? [cmd] : ['-c', `command -v ${cmd}`]);
+    const lines = String(out || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    found = lines.find(l => /\.(exe|cmd|bat|ps1)$/i.test(l)) || lines[0] || null;
+  }
+  if (!found) return { path: null, version: null };
+  const [file, argv] = IS_WIN ? windowsCommand(cmd, ['--version']) : [cmd, ['--version']];
+  const out = await runQuiet(file, argv);
+  return { path: found, version: String(out || '').split(/\r?\n/).map(l => l.trim()).find(Boolean) || null };
+}
+
+// The file --install-shell writes to, and whether ccnav's function is in it.
+export async function shellFunctionStatus() {
+  let file;
+  if (IS_WIN) {
+    const out = has('pwsh') ? await runQuiet('pwsh', ['-NoProfile', '-Command', '$PROFILE']) : null;
+    file = String(out || '').trim() || path.join(os.homedir(), 'Documents', 'PowerShell', 'Microsoft.PowerShell_profile.ps1');
+  } else file = shellTarget().file;
+  let installed = false;
+  try { installed = fs.readFileSync(file, 'utf8').includes(BEGIN); } catch { /* no such file yet */ }
+  return { file, installed };
 }
 
 // Idempotent: replaces an existing ccnav block instead of appending a second one.

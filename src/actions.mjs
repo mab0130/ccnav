@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { setImmediate as yieldToUi } from 'node:timers/promises';
-export { askUser, copyToClipboard, ensureAgent, hasCommand, installShellFunction, launchAgent, openFolder, openInNewTab } from './platform.mjs';
+import { providerOf } from './sessions.mjs';
+export { askUser, copyToClipboard, ensureAgent, hasCommand, installShellFunction, launchAgent, openFolder, openInNewTab, probeAgent, shellFunctionStatus } from './platform.mjs';
 
 // Sessions touched this recently may be open in another terminal.
 export const LIVE_WINDOW_MS = 10 * 60 * 1000;
@@ -60,8 +61,8 @@ export function archiveSession(session) {
       fs.rmSync(from, { recursive: true, force: true });
     }
   };
-  move(session.file);
-  for (const extra of session.extraPaths || []) move(extra);
+  if (providerOf(session).isOpen?.(session)) throw new Error(`${session.agent} has this session open; close it first`);
+  for (const p of [session.dir || session.file, ...(session.extraPaths || [])]) move(p);
 }
 
 // Written for the shell wrapper function so the calling shell can cd afterwards.

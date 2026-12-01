@@ -5,7 +5,7 @@ import path from 'node:path';
 import { CCNAV_HOME } from './usage.mjs';
 
 export const HANDOFF_DIR = path.join(CCNAV_HOME, 'handoffs');
-export const AGENT_NAMES = { claude: 'Claude Code', codex: 'Codex' };
+export const AGENT_NAMES = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok' };
 
 const DETAIL_KEYS = ['command', 'cmd', 'file_path', 'path', 'pattern', 'url', 'query', 'description', 'prompt'];
 

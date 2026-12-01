@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Box, Text, useApp, useInput, useStdout } from 'ink';
-import { AGENTS, ago, humanSize, providerOf } from './sessions.mjs';
+import { AGENTS, PROVIDERS, ago, humanSize, listSessions, providerOf } from './sessions.mjs';
 import { archiveSession, copyToClipboard, hasCommand, isMaybeLive, openFolder, openInNewTab, searchTranscript } from './actions.mjs';
-import { contextLabel, humanTokens, money, tokensOf } from './usage.mjs';
+import { attachUsage, contextLabel, humanTokens, loadUsageCache, money, refreshUsage, saveUsageCache, tokensOf } from './usage.mjs';
+import { Setup } from './setup.mjs';
 
 const h = React.createElement;
 
@@ -41,8 +42,34 @@ function usageLine(s) {
 }
 const DAY = 86400 * 1000;
 
-// mode: list | filter | confirm-archive | prune-days | confirm-prune
-export function App({ sessions: initialSessions, onChoose, passthrough = [], refreshedAt = null }) {
+// Every key, for the `?` screen; the footer only has room for the common ones.
+const KEYS = [
+  ['↑ ↓  j k', 'move (PgUp PgDn, g G for page and ends)'],
+  ['[ ]', 'previous / next directory'],
+  ['tab', 'cycle agents: all, then each one'],
+  ['enter', 'resume in its directory'],
+  ['t', 'resume in a new terminal tab'],
+  ['f', 'fork (resume under a new session id)'],
+  ['n', 'new session in that directory, same agent'],
+  ['N', 'new project (as ccnav new)'],
+  ['w', 'switch agent: hand the conversation to another agent'],
+  ['o', 'open the directory'],
+  ['c', 'copy the session id'],
+  ['/', 'filter; tab inside it searches whole transcripts'],
+  ['s', 'cycle sort'],
+  ['x', 'archive the selected session'],
+  ['X', 'archive sessions not used in N days'],
+  ['a', 'show or hide Claude Desktop scratch sessions'],
+  ['S', 'setup: agents, versions, sessions and costs'],
+  ['?', 'this list'],
+  ['q  esc', 'quit'],
+];
+
+const installedAgent = a => hasCommand(PROVIDERS[a].command);
+
+// mode: list | filter | confirm-archive | prune-days | confirm-prune | switch-target
+export function App({ sessions: initialSessions, onChoose, passthrough = [], refreshedAt: refreshedAtProp = null, usageCache = null,
+  isInstalled = installedAgent, probe, shellStatus }) {
   const { exit } = useApp();
   const { stdout } = useStdout();
   const width = stdout?.columns || 120;
@@ -60,6 +87,10 @@ export function App({ sessions: initialSessions, onChoose, passthrough = [], ref
   const [agentIdx, setAgentIdx] = useState(0); // 0 = all agents, then one per agent
   const [message, setMessage] = useState(null); // { text, color }
   const [days, setDays] = useState('30');
+  const [switchTargets, setSwitchTargets] = useState([]);
+  const [cache, setCache] = useState(() => usageCache || { version: 1, refreshedAt: refreshedAtProp, sessions: {} });
+  const [refreshing, setRefreshing] = useState(null); // { done, total } while the setup screen refreshes costs
+  const refreshedAt = cache.refreshedAt || refreshedAtProp;
 
   // Search once per submitted query, cancelling when the query or session list changes.
   useEffect(() => {
@@ -164,10 +195,40 @@ export function App({ sessions: initialSessions, onChoose, passthrough = [], ref
     return false;
   };
 
-  const choose = action => {
+  const choose = (action, extra = {}) => {
     if (!sel || !requireDir()) return;
-    onChoose({ action, session: sel });
+    onChoose({ action, session: sel, ...extra });
     exit();
+  };
+
+  // `w`: straight to the other agent when only one is installed, otherwise ask which.
+  const startSwitch = () => {
+    if (!sel || !requireDir()) return;
+    const others = AGENTS.filter(a => a !== sel.agent);
+    const installed = others.filter(a => isInstalled(a));
+    const targets = installed.length ? installed : others;
+    if (targets.length === 1) choose('switch', { target: targets[0] });
+    else { setSwitchTargets(targets); setMode('switch-target'); }
+  };
+
+  // `r` on the setup screen: the same refresh as `ccnav refresh`, over every agent's sessions (a filtered
+  // list would mark the others as gone), then the picker's costs are updated in place.
+  const refreshCosts = async () => {
+    if (refreshing) return;
+    setRefreshing({ done: 0, total: 0 });
+    try {
+      const all = listSessions({ onError: () => {} });
+      let failed = 0;
+      const r = await refreshUsage(all, {
+        providers: PROVIDERS, cache: loadUsageCache(), onError: () => { failed++; },
+        onProgress: (i, n) => { if (i % 10 === 0 || i === n) setRefreshing({ done: i, total: n }); },
+      });
+      saveUsageCache(r.cache);
+      setSessions(list => { const copy = list.map(x => ({ ...x })); attachUsage(copy, r.cache); return copy; });
+      setCache(r.cache);
+      flash(`Read ${r.scanned} changed session${r.scanned === 1 ? '' : 's'}, ${r.reused} unchanged${failed ? `, ${failed} unreadable` : ''}.`);
+    } catch (e) { flash(`Refresh failed: ${e.message}`, 'red'); }
+    finally { setRefreshing(null); }
   };
 
   const removeSessions = gone => {
@@ -188,12 +249,27 @@ export function App({ sessions: initialSessions, onChoose, passthrough = [], ref
   useInput((input, key) => {
     setMessage(null);
 
+    if (mode === 'setup') {
+      if (key.escape || input === 'S' || input === 'q') setMode('list');
+      else if (input === 'r') refreshCosts();
+      return;
+    }
+    if (mode === 'help') { setMode('list'); return; }
+
     if (mode === 'filter') {
       if (key.escape) { setMode('list'); setFilter(''); setDeepHits(null); setSearchQuery(null); return; }
       if (key.tab) { setDeep(d => !d); setDeepHits(null); setSearchQuery(null); return; }
       if (key.return) { setMode('list'); if (deep && filter) { setDeepHits(null); setSearchQuery(filter); } return; }
       if (key.backspace || key.delete) { setFilter(f => f.slice(0, -1)); setDeepHits(null); setSearchQuery(null); setCursor(0); return; }
       if (input && !key.ctrl && !key.meta) { setFilter(f => f + input); setDeepHits(null); setSearchQuery(null); setCursor(0); }
+      return;
+    }
+
+    if (mode === 'switch-target') {
+      const byNumber = switchTargets[Number(input) - 1];
+      const byName = input && /^[a-z]$/i.test(input) ? switchTargets.find(a => a.startsWith(input.toLowerCase())) : null;
+      setMode('list');
+      if (byNumber || byName) choose('switch', { target: byNumber || byName });
       return;
     }
 
@@ -237,7 +313,7 @@ export function App({ sessions: initialSessions, onChoose, passthrough = [], ref
     else if (input === 'f') choose('fork');
     else if (input === 'n') choose('new');
     else if (input === 'N') { onChoose({ action: 'new-project' }); exit(); }
-    else if (input === 'w') choose('switch');
+    else if (input === 'w') startSwitch();
     else if (input === 't' && sel && requireDir()) {
       try {
         const p = providerOf(sel);
@@ -263,6 +339,8 @@ export function App({ sessions: initialSessions, onChoose, passthrough = [], ref
     else if (input === 's') { setSortIdx(i => (i + 1) % SORTS.length); setCursor(0); }
     else if (key.tab) { setAgentIdx(i => (i + 1) % (AGENTS.length + 1)); setCursor(0); }
     else if (input === 'a') { setShowScratch(v => !v); setCursor(0); }
+    else if (input === 'S') setMode('setup');
+    else if (input === '?') setMode('help');
     else if (key.escape && filter) { setFilter(''); setDeepHits(null); setSearchQuery(null); setCursor(0); }
     else if (input === 'q' || key.escape) exit();
   });
@@ -293,7 +371,11 @@ export function App({ sessions: initialSessions, onChoose, passthrough = [], ref
   );
 
   let prompt = null;
-  if (mode === 'confirm-archive' && sel) {
+  if (mode === 'switch-target' && sel) {
+    prompt = h(Text, { color: 'yellow' }, `Switch "${oneLine(sel.title) || sel.id}" to: `,
+      ...switchTargets.map((a, i) => h(Text, { key: a }, `${i + 1}) `, h(Text, { color: PROVIDERS[a].color }, PROVIDERS[a].glyph), ` ${a}   `)),
+      h(Text, { dimColor: true }, 'any other key cancels'));
+  } else if (mode === 'confirm-archive' && sel) {
     prompt = h(Text, { color: 'yellow' }, `Archive "${oneLine(sel.title) || sel.id}"? It moves to the ${sel.agent} ccnav-archive folder and can be moved back. (y/N)`);
   } else if (mode === 'prune-days') {
     prompt = h(Text, { color: 'yellow' }, 'Archive sessions not used in the last ', h(Text, { inverse: true }, days || ' '),
@@ -303,6 +385,20 @@ export function App({ sessions: initialSessions, onChoose, passthrough = [], ref
   }
 
   const snippet = sel && deep && deepHits?.get(keyOf(sel));
+
+  const note = message ? h(Text, { color: message.color, wrap: 'truncate' }, message.text) : null;
+  if (mode === 'setup') {
+    return h(Box, { flexDirection: 'column', width },
+      h(Setup, { cache, refreshing, ...(probe && { probe }), ...(shellStatus && { shellStatus }) }),
+      note,
+      h(Text, { dimColor: true, wrap: 'truncate' }, '\nesc back  r refresh costs (reads every transcript that changed)'));
+  }
+  if (mode === 'help') {
+    return h(Box, { flexDirection: 'column', width },
+      h(Text, { bold: true, color: 'cyan' }, 'ccnav keys'),
+      ...KEYS.map(([k, what]) => h(Text, { key: k, wrap: 'truncate' }, h(Text, { bold: true }, `  ${k.padEnd(14)}`), what)),
+      h(Text, { dimColor: true }, '\nany key to go back'));
+  }
 
   return h(Box, { flexDirection: 'column', width },
     h(Box, null,
@@ -348,8 +444,8 @@ export function App({ sessions: initialSessions, onChoose, passthrough = [], ref
       ] : h(Text, { dimColor: true }, 'nothing selected'),
     ),
     prompt,
-    message ? h(Text, { color: message.color, wrap: 'truncate' }, message.text) : null,
+    note,
     h(Text, { dimColor: true, wrap: 'truncate' },
-      '↑↓ move  [ ] prev/next dir  tab agent  enter resume  t new tab  f fork  n new here  N new project  w switch agent  o open dir  c copy id  / filter  s sort  x archive  X archive old  a scratch  q quit'),
+      '↑↓ move  enter resume  n new here  N new project  w switch agent  / filter  s sort  tab agent  S setup  ? all keys  q quit'),
   );
 }

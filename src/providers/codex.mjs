@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { forEachRecord, humanText, readEnds } from '../jsonl.mjs';
+import { forEachRecord, humanText, jsonlFilesUnder, readEnds } from '../jsonl.mjs';
 import { addTally, contextWindow, dayOf, emptyTally, fingerprint, tallyKey } from '../usage.mjs';
 import { toolLine } from '../handoff.mjs';
 
@@ -203,4 +203,9 @@ export function launchArgs(action, session, passthrough = []) {
   if (action === 'fork') return ['fork', session.id, ...passthrough];
   if (action === 'new') return [...passthrough];
   return ['resume', session.id, ...passthrough];
+}
+
+// Archived sessions, for the setup screen: every rollout under the archive's dated folders.
+export function archivedCount() {
+  return jsonlFilesUnder(ARCHIVE_ROOT).length;
 }

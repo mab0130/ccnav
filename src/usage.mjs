@@ -60,7 +60,8 @@ export function contextWindow(model) {
 
 // Tallies are keyed by model plus the per-request pricing tier, e.g. `claude-haiku-5-5@long`
 // or `claude-opus-5-5@fast`; prices are applied when displayed, so a price change needs no rescan.
-const FIELDS = ['input', 'cacheWrite5m', 'cacheWrite1h', 'cacheRead', 'output', 'webSearches', 'requests'];
+// `reportedUsd` is a cost the agent recorded itself (Grok); those tallies are keyed `<model>@reported`.
+const FIELDS = ['input', 'cacheWrite5m', 'cacheWrite1h', 'cacheRead', 'output', 'webSearches', 'requests', 'reportedUsd'];
 export const emptyTally = () => Object.fromEntries(FIELDS.map(f => [f, 0]));
 
 export function tallyKey(model, { prompt = 0, fast = false } = {}) {
@@ -86,6 +87,7 @@ export function costOf(byModel = {}) {
   const unpriced = new Set();
   for (const [key, t] of Object.entries(byModel)) {
     const [model, ...tags] = key.split('@');
+    if (tags.includes('reported')) { cost += t.reportedUsd || 0; continue; }
     const base = priceOf(model);
     if (!base) { if (tokensOf(t)) unpriced.add(model); continue; }
     const p = tags.includes('long') && base.long ? { ...base, ...base.long } : base;
@@ -213,6 +215,32 @@ export function contextLabel(ctx) {
   return `${humanTokens(ctx.used)} ${Math.round((ctx.used / ctx.window) * 100)}%`;
 }
 
+// The cache's sessions as counted for a period: all of them without `since`, otherwise only usage on or
+// after that day, and only sessions with some. Sessions with no daily totals cannot be placed in a period.
+export function periodEntries(cache, since = null) {
+  const recorded = Object.values(cache.sessions);
+  return !since ? recorded : recorded.flatMap(e => {
+    if (!e.byDay) return [];
+    const byModel = sumTallies(Object.entries(e.byDay).filter(([day]) => inPeriod(day, since)).map(([, t]) => t));
+    return Object.values(byModel).some(t => tokensOf(t) || t.webSearches) ? [{ ...e, byModel }] : [];
+  });
+}
+
+// Cost and tokens for a period, in total and by agent and by model, for the setup screen.
+export function periodTotals(cache, since = null) {
+  const entries = periodEntries(cache, since);
+  const sum = list => { const t = sumTallies(list); return { cost: costOf(t).cost, tokens: Object.values(t).reduce((a, x) => a + tokensOf(x), 0) }; };
+  const byAgent = {};
+  for (const e of entries) (byAgent[e.agent] ||= []).push(e.byModel);
+  const all = sumTallies(entries.map(e => e.byModel));
+  return {
+    all: sum(entries.map(e => e.byModel)),
+    byAgent: Object.fromEntries(Object.entries(byAgent).map(([a, list]) => [a, sum(list)])),
+    byModel: Object.entries(all).map(([k, t]) => ({ model: k.replace('@reported', ' (reported)'), ...sum([{ [k]: t }]) }))
+      .sort((a, b) => b.cost - a.cost),
+  };
+}
+
 // The report printed by `ccnav refresh` and `ccnav cost`. `since` (YYYY-MM-DD) limits it to usage on
 // or after that day; `daily` adds a by-day section. Sessions with no daily totals cannot be placed in a
 // period, so they are left out of one and the report says how many.
@@ -220,11 +248,7 @@ export function summaryLines(cache, { top = 10, shortPath = p => p, since = null
   const recorded = Object.values(cache.sessions);
   if (!recorded.length) return ['No usage recorded yet. Run: ccnav refresh'];
   const undated = recorded.filter(e => !e.byDay);
-  const entries = !since ? recorded : recorded.flatMap(e => {
-    if (!e.byDay) return [];
-    const byModel = sumTallies(Object.entries(e.byDay).filter(([day]) => inPeriod(day, since)).map(([, t]) => t));
-    return Object.values(byModel).some(t => tokensOf(t) || t.webSearches) ? [{ ...e, byModel }] : [];
-  });
+  const entries = periodEntries(cache, since);
   // Requests with no readable timestamp belong to no day, so a period or daily view cannot count them either.
   const untimed = recorded.filter(e => e.byDay?.[UNDATED]);
   const notCounted = () => {
@@ -283,7 +307,7 @@ export function summaryLines(cache, { top = 10, shortPath = p => p, since = null
   out.push('', 'by model');
   const byModel = Object.entries(all).map(([k, t]) => [k, { [k]: t }])
     .sort((a, b) => costOf(b[1]).cost - costOf(a[1]).cost);
-  for (const [k, t] of byModel) out.push(row(k, t, `  ${t[k].requests.toLocaleString('en-US')} requests`));
+  for (const [k, t] of byModel) out.push(row(k.replace('@reported', ' (reported)'), t, `  ${t[k].requests.toLocaleString('en-US')} requests`));
 
   const dirs = group(e => e.cwd || '?');
   out.push('', `by directory${dirs.length > top ? ` (top ${top} of ${dirs.length})` : ''}`);
@@ -295,6 +319,7 @@ export function summaryLines(cache, { top = 10, shortPath = p => p, since = null
   const { unpriced } = costOf(all);
   out.push('');
   if (unpriced.length) out.push(`Not priced (add them to ${PRICES_FILE}): ${unpriced.join(', ')}`);
+  if (Object.keys(all).some(k => k.includes('@reported'))) out.push('Models marked (reported) show the cost the agent recorded itself, not an estimate.');
   out.push('List-price estimate: subscription plans bill differently. Web search is included; other',
     'server-tool fees, batch and regional pricing are not. Forked sessions can count shared history twice.');
   return out;

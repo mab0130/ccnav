@@ -14,18 +14,19 @@ if (args[0] === '--version' || args[0] === '-v') {
 }
 
 if (args.includes('-h') || args.includes('--help')) {
-  console.log(`ccnav - Claude Codex Navigator: pick a Claude Code or Codex session
-and resume it in its own directory
+  console.log(`ccnav - coding agent session navigator: pick a Claude Code, Codex or
+Grok session and resume it in its own directory
 
 usage:
   ccnav                  open the session picker
   ccnav --claude         only Claude Code sessions
   ccnav --codex          only Codex sessions
+  ccnav --grok           only Grok sessions
   ccnav --list           print sessions as a table and exit
   ccnav --json           print sessions as JSON and exit
   ccnav here             skip the picker: start a NEW session in the current
                          directory, running unattended with no permission prompts
-                         (ccnav here --claude / --codex picks the agent outright)
+                         (ccnav here --claude / --codex / --grok picks the agent)
   ccnav new [name]       start a NEW project: make <projects folder>/<name>, git init
                          it, and start an agent there unattended, as ccnav here does.
                          Asks for the projects folder the first time and saves it;
@@ -54,7 +55,7 @@ async function chooseAgent(dir, command) {
   console.log(`\nNew session in ${dir}\n`);
   AGENTS.forEach((a, i) => {
     const p = PROVIDERS[a];
-    console.log(`  ${i + 1}) ${p.glyph} ${a.padEnd(7)} ${p.command} ${p.AUTO_ARGS.join(' ')}`);
+    console.log(`  ${i + 1}) ${p.glyph} ${a.padEnd(7)} ${a} ${p.AUTO_ARGS.join(' ')}`);
   });
   const answer = await askUser(`\nWhich agent? [1] `);
   // EOF is not a choice: never start an unattended agent nobody actually asked for.
@@ -194,9 +195,9 @@ if (args.includes('--install-shell')) {
 }
 
 // PowerShell swallows a bare `--`, so anything ccnav doesn't recognise goes to the agent.
-const OWN_FLAGS = new Set(['--list', '--json', '--install-shell', '--claude', '--codex', '-h', '--help', '--']);
+const OWN_FLAGS = new Set(['--list', '--json', '--install-shell', ...AGENTS.map(a => `--${a}`), '-h', '--help', '--']);
 const passthrough = args.filter(a => !OWN_FLAGS.has(a));
-const agents = ['claude', 'codex'].filter(a => args.includes(`--${a}`));
+const agents = AGENTS.filter(a => args.includes(`--${a}`));
 const sessions = listSessions(agents.length ? { agents } : {});
 const usageCache = attachUsage(sessions);
 
@@ -222,7 +223,7 @@ if (!process.stdin.isTTY) {
 // Ink and React take most of a second to load, so only the picker pays for them.
 const [{ default: React }, { render }, { App }] = await Promise.all([import('react'), import('ink'), import('../src/app.mjs')]);
 let choice = null;
-const app = render(React.createElement(App, { sessions, passthrough, refreshedAt: usageCache.refreshedAt, onChoose: c => { choice = c; } }));
+const app = render(React.createElement(App, { sessions, passthrough, usageCache, onChoose: c => { choice = c; } }));
 await app.waitUntilExit();
 
 if (!choice) process.exit(0);
@@ -233,7 +234,7 @@ if (action === 'new-project') await newProject(passthrough, { nameFromArgs: fals
 // Switching agent: the conversation goes to a handoff file and a new session in the other agent reads it.
 if (action === 'switch') {
   const { AGENT_NAMES, handoffMarkdown, handoffPrompt, writeHandoff } = await import('../src/handoff.mjs');
-  const target = PROVIDERS[AGENTS.find(a => a !== session.agent)];
+  const target = PROVIDERS[choice.target || AGENTS.find(a => a !== session.agent)];
   if (!await ensureAgent(target.command)) process.exit(127);
   console.log(`\nReading the ${AGENT_NAMES[session.agent]} transcript (${humanSize(session.size)})...`);
   let entries;

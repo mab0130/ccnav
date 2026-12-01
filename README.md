@@ -1,6 +1,6 @@
-# ccnav — Claude Codex Navigator
+# ccnav — coding agent session navigator
 
-A terminal picker for the Claude Code and Codex sessions on this machine. Pick one and it resumes in the directory it was started in, whichever agent it belongs to.
+A terminal picker for the Claude Code, Codex and Grok sessions on this machine. Pick one and it resumes in the directory it was started in, whichever agent it belongs to.
 
 ![The ccnav picker: sessions grouped by directory, with branch, age, size, context used and cost for each, and details of the selected session below](https://raw.githubusercontent.com/mab0130/ccnav/main/docs/screenshot.png)
 
@@ -52,12 +52,26 @@ Answer `y` and ccnav runs that install, then launches the agent so you can sign 
 finish its own setup. Answer `n` and nothing is installed. `claude` maps to
 `@anthropic-ai/claude-code` and `codex` to `@openai/codex`.
 
+Grok is not on npm; it installs from xAI's own script. ccnav prints that command rather than
+piping a downloaded script into a shell for you:
+
+```
+irm https://x.ai/cli/install.ps1 | iex              # Windows PowerShell
+curl -fsSL https://x.ai/cli/install.sh | bash       # macOS and Linux
+```
+
+That installer puts Grok in `~/.grok/bin` (or `$GROK_HOME/bin`), and ccnav launches it from
+there by its full path. An unrelated npm package, `grok-cli`, also installs a `grok` command,
+which runs Claude Code through a proxy; ccnav only falls back to whatever `grok` is on PATH
+when `~/.grok/bin` has none.
+
 ## Use
 
 ```
 ccnav                  open the picker
 ccnav --claude         only Claude Code sessions
 ccnav --codex          only Codex sessions
+ccnav --grok           only Grok sessions
 ccnav --list           print sessions and exit
 ccnav --json           print sessions as JSON and exit
 ccnav --model opus     any other arguments are passed to the agent
@@ -81,12 +95,13 @@ New session in /Users/you/project
 
   1) ◆ claude  claude --dangerously-skip-permissions
   2) ● codex   codex --dangerously-bypass-approvals-and-sandbox
+  3) ▲ grok    grok --always-approve
 
 Which agent? [1]
 ```
 
-Pressing enter takes the first agent; `1`/`2` or a name (`codex`, `cl`) picks one.
-`ccnav here --claude` or `--codex` skips the question, and any other arguments go to
+Pressing enter takes the first agent; a number or a name (`codex`, `cl`, `g`) picks one.
+`ccnav here --claude`, `--codex` or `--grok` skips the question, and any other arguments go to
 the agent (`ccnav here --claude --model opus`). The exact command is printed before it
 runs, and ctrl-D at the prompt starts nothing.
 
@@ -94,7 +109,9 @@ What those flags mean is worth being clear about. Claude's
 `--dangerously-skip-permissions` bypasses every permission check. Codex's
 `--dangerously-bypass-approvals-and-sandbox` skips approvals *and* runs without a
 sandbox — its own help calls it EXTREMELY DANGEROUS and intends it for environments
-that are already sandboxed. Neither confines the agent to the directory you started in.
+that are already sandboxed. Grok's `--always-approve` approves tool calls in general, but its deny rules and hooks
+still apply, and its sandbox is off unless you turn it on. None of them confines the agent
+to the directory you started in.
 Codex removed `--full-auto` in 0.156, so the sandboxed middle ground is now spelled
 `--ask-for-approval never --sandbox workspace-write` if you would rather edit
 `src/providers/codex.mjs` to use that instead.
@@ -125,13 +142,13 @@ your shell ends up in the new project when the agent exits.
 |---|---|
 | ↑ ↓ / j k, PgUp PgDn, g G | move |
 | [ ] | jump to the previous / next directory |
-| Tab | cycle agents: both → Claude → Codex |
+| Tab | cycle agents: all → Claude → Codex → Grok |
 | Enter | resume in its directory |
 | t | resume in a new terminal tab (picker stays open) |
 | f | fork (resume under a new session id) |
 | n | new session in that directory, with the same agent |
 | N | new project, as `ccnav new` (asks for the name and agent) |
-| w | switch agent: continue the conversation in the other agent (see below) |
+| w | switch agent: continue the conversation in another agent (see below) |
 | o | open the directory in Explorer, Finder or the Linux file manager |
 | c | copy the session id |
 | / | filter titles, paths, branches and prompts; Tab switches to full-transcript search |
@@ -139,16 +156,36 @@ your shell ends up in the new project when the agent exits.
 | x | archive the selected session |
 | X | archive every listed session not used in N days |
 | a | show or hide Claude Desktop scratch sessions |
+| S | setup screen: agents, versions, sessions and costs (see below) |
+| ? | list every key (the footer only shows the common ones) |
 | q / Esc | quit |
 
-`◆` in cyan marks a Claude Code session, `●` in green a Codex one.
+`◆` in cyan marks a Claude Code session, `●` in green a Codex one, `▲` in magenta a Grok one.
+
+## Setup screen
+
+`S` in the picker shows everything about the agents and ccnav itself in one place; `esc` goes back.
+
+- **Agents**: for Claude Code, Codex and Grok, whether each is installed, its version and where it
+  runs from, how many sessions and archived sessions it has, the disk they use, the oldest and newest
+  session, and what they cost. A missing agent shows the command that installs it.
+- **Usage**: cost and tokens for the last 7 days, the last 30 days and all time, in total and per
+  agent, plus the top models of the last 30 days. These are the same numbers `ccnav cost` prints.
+  `r` refreshes them in place, reading every transcript that changed, as `ccnav refresh` does.
+- **ccnav**: where it keeps its files, the projects folder `ccnav new` uses, whether the shell
+  function is installed (and in which file), and how many handoff files there are.
+
+Versions and the shell function are checked in the background when the screen opens, so they show
+"checking…" for a second or so. Nothing on this screen runs at picker start.
 
 ## Switch agent
 
-`w` takes the selected session to the other agent, Claude Code to Codex or Codex to
-Claude Code. Neither can resume the other's sessions, so this is a handoff, not a resume.
-ccnav writes the conversation out as text and starts a **new** session in the other agent,
-in the same directory, with a first prompt telling it to read that file and carry on:
+`w` takes the selected session to another agent: Claude Code, Codex or Grok. When only one
+other agent is installed it goes straight there; otherwise it asks which (`1`, `2`, or the
+first letter; any other key cancels). None of them can resume another's sessions, so this is
+a handoff, not a resume. ccnav writes the conversation out as text and starts a **new**
+session in the chosen agent, in the same directory, with a first prompt telling it to read
+that file and carry on:
 
 ```
 Fix the flaky test - continuing a Claude Code session. Read `~/.ccnav/handoffs/claude-<id>-<time>.md`
@@ -165,22 +202,22 @@ they don't end up in a commit. Delete them whenever you like.
 
 The new session starts with normal permission prompts. The original session is left
 untouched, so you can switch back by resuming it. Arguments given to ccnav still go to the
-agent, so `ccnav --model opus` then `w` on a Claude session passes `--model opus` to Codex,
-which won't know that model.
+agent, so `ccnav --model opus` then `w` on a Claude session passes `--model opus` to the
+other agent, which won't know that model.
 
 ## Where sessions come from
 
-| | Claude Code | Codex |
-|---|---|---|
-| Files | `~/.claude/projects/<encoded-dir>/<id>.jsonl` | `~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl` |
-| Override | `$CLAUDE_CONFIG_DIR` | `$CODEX_HOME` |
-| Title | `ai-title` record | `thread_name` in `~/.codex/session_index.jsonl`, else the first prompt |
-| Resume / fork | `claude --resume <id>` / `--fork-session` | `codex resume <id>` / `codex fork <id>` |
-| Hidden | subagent sidechain folders, Desktop scratch workspaces | subagent threads spawned by other sessions |
+| | Claude Code | Codex | Grok |
+|---|---|---|---|
+| Files | `~/.claude/projects/<encoded-dir>/<id>.jsonl` | `~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl` | `~/.grok/sessions/<encoded-dir>/<id>/` (a folder per session) |
+| Override | `$CLAUDE_CONFIG_DIR` | `$CODEX_HOME` | `$GROK_HOME` |
+| Title | `ai-title` record | `thread_name` in `~/.codex/session_index.jsonl`, else the first prompt | `generated_title` in the session's `summary.json` |
+| Resume / fork | `claude --resume <id>` / `--fork-session` | `codex resume <id>` / `codex fork <id>` | `grok --resume <id>` / `--fork-session` |
+| Hidden | subagent sidechain folders, Desktop scratch workspaces | subagent threads spawned by other sessions | subagent sessions (their `prompt_context.json` says `audience: subagent`) |
 
 Only the first and last 256 KB of each transcript are read when listing, so a 21 MB session costs the same as a small one. Full-text search streams each file in full and can be cancelled while it runs.
 
-Archived sessions move to `~/.claude/ccnav-archive/` or `~/.codex/ccnav-archive/`, keeping the folders they had underneath (`<project>/` for Claude, `YYYY/MM/DD/` for Codex). Moving a file back restores it. Sessions used in the last 10 minutes are never archived, because they may still be open. Archiving a Codex session leaves its line in `session_index.jsonl`; that is harmless but not cleaned up.
+Archived sessions move to `~/.claude/ccnav-archive/`, `~/.codex/ccnav-archive/` or `~/.grok/ccnav-archive/`, keeping the folders they had underneath (`<project>/` for Claude, `YYYY/MM/DD/` for Codex, `<encoded-dir>/` for Grok). A Grok session moves as a whole folder, together with its subagents' sessions, and one that Grok lists as open in `active_sessions.json` is not moved. Moving a file back restores it. Sessions used in the last 10 minutes are never archived, because they may still be open. Archiving a Codex session leaves its line in `session_index.jsonl`; that is harmless but not cleaned up.
 
 ## Context and cost
 
@@ -188,9 +225,10 @@ Archived sessions move to `~/.claude/ccnav-archive/` or `~/.codex/ccnav-archive/
 example `187k 19%`. It comes from the end of the transcript, which ccnav reads anyway, so it
 costs nothing extra. For Claude that is the request's input plus cache reads and writes, against
 the model's window (1M for current models). For Codex it is the last request's input, against the
-`model_context_window` that Codex records.
+`model_context_window` that Codex records. For Grok it is the `contextTokensUsed` and
+`contextWindowTokens` that Grok keeps in the session's `signals.json`.
 
-**COST** is an estimate at API list prices. Working it out means reading every transcript in
+**COST** is an estimate at API list prices, except where the agent records the cost itself (Grok). Working it out means reading every transcript in
 full, so ccnav never does that on its own. Run it when you want fresh numbers:
 
 ```
@@ -212,6 +250,11 @@ read that file, and a `+` after a cost means the session has changed since the l
   web searches are charged at $0.01 each.
 - Codex: each model response is counted once. Subagent rollouts count towards the session that
   spawned them, and prompts over 272K tokens pay the higher rates.
+- Grok: each completed turn records its tokens per model, subagents included, and newer versions
+  also record what the turn cost (`costUsdTicks`, 10^10 to the dollar). That cost is used as is and
+  marked `(reported)` in the by-model list. Older turns without it are priced like the other agents,
+  which needs a price for the Grok model in `~/.ccnav/prices.json`; until then they are listed as
+  not priced.
 - Archived or deleted sessions stay in the total and are shown on their own line.
 - Days are local calendar days, taken from each request's timestamp. Older Codex rollouts that only
   record running totals are put on the day of their last total. Totals saved by ccnav 1.2.1 or

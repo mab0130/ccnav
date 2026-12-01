@@ -14,6 +14,7 @@ const workDir = path.join(root, 'work');
 const projectDir = path.join(config, 'projects', 'proj');
 process.env.CLAUDE_CONFIG_DIR = config;
 process.env.CODEX_HOME = codexHome;
+process.env.GROK_HOME = path.join(root, 'grok');
 process.env.CCNAV_HOME = path.join(root, 'ccnav');
 
 const { listSessions } = await import('../src/sessions.mjs');
@@ -253,12 +254,74 @@ test('Enter hands the selected session to onChoose', async () => {
 test('N asks for a new project, n and w still act on the selected session', async () => {
   for (const [key, action] of [['N', 'new-project'], ['n', 'new'], ['w', 'switch']]) {
     let chosen;
-    const t = render(React.createElement(App, { sessions: listSessions(), onChoose: c => { chosen = c; } }));
+    // Grok not installed: `w` has one other agent to go to, so it goes straight there.
+    const t = render(React.createElement(App, { sessions: listSessions(), isInstalled: a => a !== 'grok', onChoose: c => { chosen = c; } }));
     await wait();
     t.stdin.write(key); await wait();
     assert.equal(chosen?.action, action, key);
     assert.equal(Boolean(chosen.session), action !== 'new-project', key);
+    if (key === 'w') assert.ok(chosen.target && chosen.target !== chosen.session.agent && chosen.target !== 'grok');
     t.unmount();
+  }
+});
+
+test('w asks which agent to switch to when more than one other is installed', async () => {
+  for (const [answer, pick] of [['2', 1], ['g', null], ['x', undefined]]) {
+    let chosen = null;
+    const t = render(React.createElement(App, { sessions: listSessions(), isInstalled: () => true, onChoose: c => { chosen = c; } }));
+    await wait();
+    t.stdin.write('w'); await wait();
+    assert.equal(chosen, null, 'nothing chosen until a target is picked');
+    assert.match(t.lastFrame(), /Switch ".*" to: 1\) . \w+ +2\) . \w+/);
+    t.stdin.write(answer); await wait();
+    if (pick === undefined) assert.equal(chosen, null, 'any other key cancels');
+    else {
+      const others = ['claude', 'codex', 'grok'].filter(a => a !== chosen.session.agent);
+      assert.equal(chosen.action, 'switch');
+      assert.equal(chosen.target, pick === null ? 'grok' : others[pick]);
+    }
+    t.unmount();
+  }
+});
+
+test('S opens the setup screen: agents, versions, sessions and costs; r refreshes in place', async () => {
+  const { CACHE_FILE } = await import('../src/usage.mjs');
+  const hadCache = fs.existsSync(CACHE_FILE);
+  const probe = async cmd => (/grok/.test(cmd) ? { path: null, version: null } : { path: '/opt/bin/' + cmd, version: cmd + ' 9.9.9' });
+  const shellStatus = async () => ({ file: '/home/you/.zshrc', installed: false });
+  const t = render(React.createElement(App, { sessions: listSessions(), onChoose: () => {}, probe, shellStatus }));
+  try {
+    await wait();
+    t.stdin.write('S'); await wait(); await wait();
+    let frame = t.lastFrame();
+    assert.match(frame, /ccnav setup/);
+    assert.match(frame, /Claude Code\s+claude 9\.9\.9/);
+    assert.match(frame, /Codex\s+codex 9\.9\.9/);
+    assert.match(frame, /Grok\s+not installed/);
+    assert.match(frame, /install: (irm|curl) https:\/\/x\.ai\/cli\/install/);
+    assert.match(frame, /Usage\s+nothing recorded yet: press r/);
+    assert.match(frame, /last 7 days\s+last 30 days\s+all time/);
+    assert.match(frame, /not installed \(ccnav --install-shell writes it to \/home\/you\/\.zshrc\)/);
+
+    t.stdin.write('r');
+    for (let i = 0; i < 40 && !/Read \d+ changed/.test(t.lastFrame()); i++) await wait();
+    frame = t.lastFrame();
+    assert.match(frame, /Read 4 changed sessions, 0 unchanged/);
+    assert.match(frame, /Usage\s+from the refresh just now/);
+    assert.ok(fs.existsSync(CACHE_FILE));
+
+    t.stdin.write('\x1b'); await wait();
+    assert.match(t.lastFrame(), /TITLE\s+BRANCH/, 'esc goes back to the list');
+    assert.match(t.lastFrame(), /est\. as of|est\./, 'the list shows the refreshed costs');
+
+    t.stdin.write('?'); await wait();
+    assert.match(t.lastFrame(), /ccnav keys/);
+    assert.match(t.lastFrame(), /S\s+setup: agents, versions, sessions and costs/);
+    t.stdin.write('x'); await wait();
+    assert.match(t.lastFrame(), /TITLE\s+BRANCH/, 'any key leaves the key list');
+  } finally {
+    t.unmount();
+    if (!hadCache) fs.rmSync(CACHE_FILE, { force: true });
   }
 });
 
@@ -295,9 +358,9 @@ test('refresh reads whole transcripts once, then only the ones that changed', as
   const cccc = loadUsageCache().sessions['claude:cccc'].byModel;
   // m1 counted once with its final output; the subagent's request lands in the long tier.
   assert.deepEqual(cccc['claude-opus-5-5'],
-    { input: 12, cacheWrite5m: 0, cacheWrite1h: 1200, cacheRead: 1000, output: 150, webSearches: 2, requests: 2 });
+    { input: 12, cacheWrite5m: 0, cacheWrite1h: 1200, cacheRead: 1000, output: 150, webSearches: 2, requests: 2, reportedUsd: 0 });
   assert.deepEqual(cccc['claude-haiku-5-5@long'],
-    { input: 150000, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 10, webSearches: 0, requests: 1 });
+    { input: 150000, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, output: 10, webSearches: 0, requests: 1, reportedUsd: 0 });
   assert.ok(Math.abs(costOf(cccc).cost - (0.012848 + 0.02 + 0.075025)) < 1e-9);
 
   const cx01 = loadUsageCache().sessions['codex:cx01'].byModel;
@@ -566,6 +629,112 @@ test('`ccnav new` creates nothing until it can start, and never reuses a folder'
   r = run('bad/name', '--claude');
   assert.equal(r.status, 1);
   assert.match(r.stderr, /cannot contain/);
+});
+
+// Made-up Grok sessions: a folder per session, grouped by URL-encoded directory, one with a subagent.
+function writeGrokFixture() {
+  const grok = process.env.GROK_HOME;
+  const cwd = path.join(root, 'grok-work');
+  fs.mkdirSync(cwd, { recursive: true });
+  const group = path.join(grok, 'sessions', encodeURIComponent(cwd));
+  const session = (id, extra = {}) => {
+    const dir = path.join(group, id);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'summary.json'), JSON.stringify({
+      info: { id, cwd }, generated_title: `Title of ${id}`, created_at: '2026-11-02T10:00:00Z',
+      updated_at: '2026-11-03T09:00:00Z', current_model_id: 'grok-9-build', context_window: 500000, ...extra,
+    }));
+    return dir;
+  };
+  const update = (ts, update) => JSON.stringify({ timestamp: Math.floor(Date.parse(ts) / 1000), timestamp_us: Date.parse(ts) * 1000,
+    method: 'session/update', params: { sessionId: 'g1', update } });
+  const usage = (input, cached, output, ticks) => ({ inputTokens: input, cachedReadTokens: cached, cacheCreationTokens: 0, outputTokens: output,
+    modelCalls: 2, ...(ticks == null ? {} : { costUsdTicks: ticks }) });
+  const parent = session('g1');
+  fs.writeFileSync(path.join(parent, 'updates.jsonl'), [
+    update('2026-11-02T10:00:00Z', { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'tidy the <b>logs</b> folder' } }),
+    update('2026-11-02T10:00:01Z', { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'SECRET THOUGHT' } }),
+    update('2026-11-02T10:00:02Z', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Looking ' } }),
+    update('2026-11-02T10:00:02Z', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'now.' } }),
+    update('2026-11-02T10:00:03Z', { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Shell', rawInput: { command: 'ls   logs' } }),
+    update('2026-11-02T10:00:04Z', { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed', rawOutput: { out: 'TOOL OUTPUT' } }),
+    update('2026-11-02T10:00:05Z', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Old logs removed.' } }),
+    // Older Grok: usage without a recorded cost, so it is priced (here: not at all, the model is unknown).
+    update('2026-11-02T10:00:06Z', { sessionUpdate: 'turn_completed', usage: { ...usage(1000, 600, 50), modelUsage: { 'grok-9-build': usage(1000, 600, 50) } } }),
+    // Newer Grok: the turn's cost is recorded, $0.25 in ticks.
+    update('2026-11-03T09:00:00Z', { sessionUpdate: 'turn_completed', usage: { ...usage(2000, 1500, 80, 2.5e9), modelUsage: { 'grok-9-build': usage(2000, 1500, 80, 2.5e9) } } }),
+  ].join('\n') + '\n');
+  fs.writeFileSync(path.join(parent, 'signals.json'), JSON.stringify({ contextTokensUsed: 120000, contextWindowTokens: 500000 }));
+  fs.mkdirSync(path.join(parent, 'subagents', 'sub1'), { recursive: true });
+  fs.writeFileSync(path.join(parent, 'subagents', 'sub1', 'meta.json'), JSON.stringify({ parent_session_id: 'g1', child_session_id: 'g2' }));
+  const child = session('g2');
+  fs.writeFileSync(path.join(child, 'prompt_context.json'), JSON.stringify({ audience: 'subagent' }));
+  fs.writeFileSync(path.join(child, 'updates.jsonl'), update('2026-11-02T10:00:03Z', { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'subtask' } }) + '\n');
+  return { grok, cwd, parent, child };
+}
+
+test('Grok sessions list, launch, cost, hand over and archive like the others', async () => {
+  const grok = await import('../src/providers/grok.mjs');
+  const { costOf, sumTallies, summaryLines } = await import('../src/usage.mjs');
+  const { archiveSession } = await import('../src/actions.mjs');
+  const { grok: home, cwd, parent, child } = writeGrokFixture();
+  try {
+    // The subagent's own session is not listed.
+    const sessions = grok.listSessions();
+    assert.deepEqual(sessions.map(s => s.id), ['g1']);
+    const [s] = sessions;
+    assert.equal(s.agent, 'grok');
+    assert.equal(s.cwd, cwd);
+    assert.equal(s.title, 'Title of g1');
+    assert.equal(s.firstPrompt, 'tidy the  folder');
+    assert.equal(s.lastText, 'Old logs removed.');
+    assert.equal(s.model, 'grok-9-build');
+    assert.deepEqual(s.context, { used: 120000, window: 500000 });
+    assert.equal(s.file, path.join(parent, 'updates.jsonl'));
+    assert.equal(s.dir, parent);
+    assert.deepEqual(s.extraPaths, [child]);
+    assert.ok(s.size > 0);
+
+    assert.deepEqual(grok.launchArgs('resume', s, ['-m', 'x']), ['--resume', 'g1', '-m', 'x']);
+    assert.deepEqual(grok.launchArgs('fork', s), ['--resume', 'g1', '--fork-session']);
+    assert.deepEqual(grok.launchArgs('new', s), []);
+    assert.deepEqual(grok.AUTO_ARGS, ['--always-approve']);
+
+    // Per local day; the recorded cost is used as is, cached tokens are not counted twice.
+    const byDay = await grok.scanUsage(s);
+    assert.equal(Object.keys(byDay).length, 2);
+    const all = sumTallies(Object.values(byDay));
+    assert.deepEqual(Object.keys(all).sort(), ['grok-9-build', 'grok-9-build@reported']);
+    assert.equal(all['grok-9-build@reported'].input, 500);
+    assert.equal(all['grok-9-build@reported'].cacheRead, 1500);
+    assert.equal(all['grok-9-build@reported'].requests, 2);
+    const { cost, unpriced } = costOf(all);
+    assert.equal(Math.round(cost * 100), 25);
+    assert.deepEqual(unpriced, ['grok-9-build']);
+    const report = summaryLines({ version: 1, sessions: { 'grok:g1': { agent: 'grok', cwd, byModel: all, byDay } } }).join('\n');
+    assert.match(report, /grok-9-build \(reported\)\s+\$0\.25/);
+    assert.match(report, /cost the agent recorded itself/);
+
+    assert.deepEqual(await grok.readConversation(s), [
+      { role: 'user', text: 'tidy the  folder' },
+      { role: 'assistant', text: 'Looking now.' },
+      { role: 'tool', text: 'Shell: ls logs' },
+      { role: 'assistant', text: 'Old logs removed.' },
+    ]);
+
+    // A session Grok has open stays put; otherwise the whole folder moves to the archive.
+    fs.writeFileSync(path.join(home, 'active_sessions.json'), JSON.stringify([{ session_id: 'g1' }]));
+    assert.throws(() => archiveSession(s), /has this session open/);
+    fs.writeFileSync(path.join(home, 'active_sessions.json'), '[]');
+    archiveSession(s);
+    assert.ok(!fs.existsSync(parent));
+    assert.ok(!fs.existsSync(child), 'the subagent session goes with its parent');
+    assert.ok(fs.existsSync(path.join(grok.ARCHIVE_ROOT, path.relative(grok.SESSIONS_ROOT, parent), 'updates.jsonl')));
+    assert.deepEqual(grok.listSessions(), []);
+  } finally {
+    fs.rmSync(path.join(home, 'sessions'), { recursive: true, force: true });
+    fs.rmSync(grok.ARCHIVE_ROOT, { recursive: true, force: true });
+  }
 });
 
 test('switching agent hands over the conversation as text, in order, without the noise', async () => {
