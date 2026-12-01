@@ -2,6 +2,8 @@
 
 A terminal picker for the Claude Code and Codex sessions on this machine. Pick one and it resumes in the directory it was started in, whichever agent it belongs to.
 
+![The ccnav picker: sessions grouped by directory, with branch, age, size, context used and cost for each, and details of the selected session below](https://raw.githubusercontent.com/mab0130/ccnav/main/docs/screenshot.png)
+
 Works on Windows, macOS and Linux with Node 20 or later. Everything that differs by OS (launching the agent, new tabs, Finder/Explorer, clipboard, shell function) is in `src/platform.mjs`; everything that differs by agent is in `src/providers/`.
 
 ## Install
