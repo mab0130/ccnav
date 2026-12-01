@@ -62,6 +62,7 @@ const KEYS = [
   ['x', 'archive the selected session'],
   ['X', 'archive sessions not used in N days'],
   ['a', 'show or hide Claude Desktop scratch sessions'],
+  ['m', "show or hide other machines' sessions (after ccnav sync there)"],
   ['S', 'setup: agents, versions, sessions and costs'],
   ['?', 'this list'],
   ['q  esc', 'quit'],
@@ -86,6 +87,8 @@ export function App({ sessions: initialSessions, onChoose, passthrough = [], ref
   const [deepHits, setDeepHits] = useState(null); // Map id -> snippet, for the last deep query
   const [searchQuery, setSearchQuery] = useState(null);
   const [showScratch, setShowScratch] = useState(false);
+  // This machine's sessions first; `m` adds the other machines' from the sync folder.
+  const [showRemote, setShowRemote] = useState(false);
   const [agentIdx, setAgentIdx] = useState(0); // 0 = all agents, then one per agent
   const [message, setMessage] = useState(null); // { text, color }
   const [days, setDays] = useState('30');
@@ -122,6 +125,7 @@ export function App({ sessions: initialSessions, onChoose, passthrough = [], ref
     const onlyAgent = AGENTS[agentIdx - 1];
     return sessions
       .filter(s => showScratch || !s.scratch)
+      .filter(s => showRemote || !s.remote)
       .filter(s => !onlyAgent || s.agent === onlyAgent)
       .filter(s => {
         if (!q) return true;
@@ -130,7 +134,7 @@ export function App({ sessions: initialSessions, onChoose, passthrough = [], ref
           .some(v => v && v.toLowerCase().includes(q));
       })
       .sort(SORTS[sortIdx].fn);
-  }, [sessions, filter, sortIdx, showScratch, deep, deepHits, agentIdx]);
+  }, [sessions, filter, sortIdx, showScratch, showRemote, deep, deepHits, agentIdx]);
 
   // Group by directory; groups appear in the order of their best session under the current sort,
   // and `rows` is re-ordered to match so the cursor walks sessions top to bottom.
@@ -351,6 +355,10 @@ export function App({ sessions: initialSessions, onChoose, passthrough = [], ref
     else if (input === 's') { setSortIdx(i => (i + 1) % SORTS.length); setCursor(0); }
     else if (key.tab) { setAgentIdx(i => (i + 1) % (AGENTS.length + 1)); setCursor(0); }
     else if (input === 'a') { setShowScratch(v => !v); setCursor(0); }
+    else if (input === 'm') {
+      if (!sessions.some(x => x.remote)) flash('No other machines yet: run ccnav sync on each of them.', 'yellow');
+      else { setShowRemote(v => !v); setCursor(0); }
+    }
     else if (input === 'S') setMode('setup');
     else if (input === '?') setMode('help');
     else if (key.escape && filter) { setFilter(''); setDeepHits(null); setSearchQuery(null); setCursor(0); }
@@ -358,7 +366,7 @@ export function App({ sessions: initialSessions, onChoose, passthrough = [], ref
   });
 
   // A MACHINE column appears once another machine's sessions are listed (after ccnav sync there).
-  const machineW = sessions.some(s => s.remote) ? 14 : 0;
+  const machineW = rows.some(s => s.remote) ? 14 : 0;
   const cTitle = Math.max(20, width - 4 - 2 - 14 - 10 - 10 - 7 - 9 - 9 - 7 - (machineW ? machineW + 1 : 0));
   const header = pad('TITLE', cTitle) + ' ' + (machineW ? pad('MACHINE', machineW) + ' ' : '') + pad('BRANCH', 14) + ' '
     + pad('CREATED', 10) + ' ' + pad('LAST USED', 10) + ' ' + pad('SIZE', 7) + ' '
@@ -368,6 +376,7 @@ export function App({ sessions: initialSessions, onChoose, passthrough = [], ref
     : ` · ${money(costed.reduce((a, s) => a + s.cost, 0))} est.`
       + (costed.some(s => s.costStale) || costed.length < rows.length ? ` as of ${ago(new Date(refreshedAt))} (+ changed since)` : '');
   const hiddenScratch = showScratch ? 0 : sessions.filter(s => s.scratch).length;
+  const hiddenRemote = showRemote ? 0 : sessions.filter(s => s.remote).length;
   const agentCounts = AGENTS
     .map(a => [a, rows.filter(s => s.agent === a).length])
     .filter(([, n]) => n)
@@ -420,6 +429,7 @@ export function App({ sessions: initialSessions, onChoose, passthrough = [], ref
       h(Text, { dimColor: true, wrap: 'truncate' },
         ` ${rows.length} sessions${agentCounts} · sorted by ${SORTS[sortIdx].label}`
         + (AGENTS[agentIdx - 1] ? ` · ${AGENTS[agentIdx - 1]} only (tab)` : '')
+        + (hiddenRemote ? ` · ${hiddenRemote} from other machines hidden (m)` : '')
         + (hiddenScratch ? ` · ${hiddenScratch} desktop scratch hidden (a)` : '')
         + costNote),
     ),

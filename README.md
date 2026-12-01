@@ -157,6 +157,7 @@ your shell ends up in the new project when the agent exits.
 | x | archive the selected session |
 | X | archive every listed session not used in N days |
 | a | show or hide Claude Desktop scratch sessions |
+| m | show or hide other machines' sessions (after `ccnav sync` there) |
 | S | setup screen: agents, versions, sessions and costs (see below) |
 | ? | list every key (the footer only shows the common ones) |
 | q / Esc | quit |
@@ -242,7 +243,9 @@ ccnav-sync/machines/<machine>/memory/<agent>/...      Claude's CLAUDE.md and mem
   `--exclude` is the way to keep a folder's sessions off OneDrive.
 - The machine name is saved on the first sync, so renaming a computer does not split its history.
 
-In the picker, another machine's sessions are dimmed, with a **MACHINE** column, and their folder
+The picker opens with this machine's sessions only; the header says how many from other machines
+are hidden, and `m` shows or hides them. Shown, another machine's sessions are dimmed, with a
+**MACHINE** column, and their folder
 group says "not on this machine" when that folder does not exist here. They can be read but not
 resumed, forked or archived from here. `w` continues one on this machine in any agent, its own
 included: ccnav reads the backed-up transcript and starts a new session in the same folder (which has

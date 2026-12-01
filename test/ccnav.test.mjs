@@ -393,8 +393,15 @@ test('other machines\' sessions show in the picker, and only w acts on them', as
   const t = render(React.createElement(App, { sessions, isInstalled: () => true, onChoose: c => { chosen = c; } }));
   try {
     await wait();
+    // Only this machine's sessions at first; m shows the others, and m again hides them.
+    assert.doesNotMatch(t.lastFrame(), /MACHINE/);
+    assert.match(t.lastFrame(), new RegExp(`${remote.length} from other machines hidden \\(m\\)`));
+    t.stdin.write('m'); await wait();
     assert.match(t.lastFrame(), /TITLE\s+MACHINE\s+BRANCH/);
     assert.match(t.lastFrame(), /alpha/);
+    t.stdin.write('m'); await wait();
+    assert.doesNotMatch(t.lastFrame(), /alpha/);
+    t.stdin.write('m'); await wait();
     // Move to the first remote row.
     const firstRemote = () => /›[^\n]*alpha/.test(t.lastFrame());
     for (let i = 0; i < sessions.length && !firstRemote(); i++) { t.stdin.write('j'); await wait(); }
