@@ -56,7 +56,7 @@ export function handoffMarkdown(s, entries, { budget = 100_000, maxToolLines = 1
     `# Conversation handed over from ${from}`,
     '',
     ...(s.title ? [`Title: ${s.title}`] : []),
-    `Directory: ${s.cwd}`,
+    `Directory: ${s.cwd}${s.remote ? ` (the session ran on ${s.remote})` : ''}`,
     `${from} session ${s.id}, ${stamp(s.created)} to ${stamp(s.lastUsed)}`,
     `Full transcript: ${s.file}`,
     '',

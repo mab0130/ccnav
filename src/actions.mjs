@@ -61,6 +61,7 @@ export function archiveSession(session) {
       fs.rmSync(from, { recursive: true, force: true });
     }
   };
+  if (session.remote) throw new Error(`that session is on ${session.remote}; archive it there`);
   if (providerOf(session).isOpen?.(session)) throw new Error(`${session.agent} has this session open; close it first`);
   for (const p of [session.dir || session.file, ...(session.extraPaths || [])]) move(p);
 }

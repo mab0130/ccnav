@@ -15,6 +15,8 @@ const projectDir = path.join(config, 'projects', 'proj');
 process.env.CLAUDE_CONFIG_DIR = config;
 process.env.CODEX_HOME = codexHome;
 process.env.GROK_HOME = path.join(root, 'grok');
+// Never the real OneDrive: sync tests, and every ccnav the tests start, use this folder.
+process.env.CCNAV_SYNC_DIR = path.join(root, 'sync');
 process.env.CCNAV_HOME = path.join(root, 'ccnav');
 
 const { listSessions } = await import('../src/sessions.mjs');
@@ -323,6 +325,120 @@ test('S opens the setup screen: agents, versions, sessions and costs; r refreshe
     t.unmount();
     if (!hadCache) fs.rmSync(CACHE_FILE, { force: true });
   }
+});
+
+test('ccnav sync backs up sessions and memory once, indexes them, and other machines see them', async () => {
+  const { planSync, runSync, readMachines, remoteSessions, syncSettings } = await import('../src/sync.mjs');
+  const { archiveSession } = await import('../src/actions.mjs');
+  const folder = fs.mkdtempSync(path.join(root, 'sync-'));
+  const memory = path.join(projectDir, 'memory', 'note.md');
+  fs.mkdirSync(path.dirname(memory), { recursive: true });
+  fs.writeFileSync(memory, '# remember this');
+  try {
+    const alpha = { folder, machine: 'alpha', exclude: [] };
+    const sessions = listSessions();
+    const plan = planSync(sessions, alpha);
+    assert.equal(plan.entries.length, sessions.length);
+    assert.ok(plan.changed.length > sessions.length, 'transcripts plus sidechains and memory');
+    const r = runSync(plan, { now: new Date('2026-12-01T12:00:00Z') });
+    assert.deepEqual([r.copied, r.failed.length], [plan.changed.length, 0]);
+
+    // The files are mirrored under raw/<agent>/, memory under memory/<agent>/, and no temp files are left.
+    const cccc = sessions.find(s => s.id === 'cccc');
+    const copied = path.join(folder, 'machines', 'alpha', 'raw', 'claude', path.relative(cccc.root, cccc.file));
+    assert.equal(fs.readFileSync(copied, 'utf8'), fs.readFileSync(cccc.file, 'utf8'));
+    assert.ok(fs.existsSync(path.join(folder, 'machines', 'alpha', 'memory', 'claude', 'projects', 'proj', 'memory', 'note.md')));
+    const all = fs.readdirSync(folder, { recursive: true });
+    assert.ok(!all.some(f => f.endsWith('.ccnav-tmp')));
+
+    // Nothing changed, nothing copied; an exclusion leaves a session out of the index and the copy.
+    assert.equal(planSync(listSessions(), alpha).changed.length, 0);
+    const without = planSync(listSessions(), { ...alpha, exclude: [path.basename(cccc.cwd).toLowerCase()] });
+    assert.ok(without.excluded >= 1);
+    assert.ok(!without.entries.some(e => e.id === 'cccc'));
+
+    // The index has what the picker lists; its own machine does not list itself.
+    const { machines } = readMachines(folder);
+    assert.deepEqual(machines.map(m => [m.machine, m.syncedAt, m.sessions.length]), [['alpha', '2026-12-01T12:00:00.000Z', sessions.length]]);
+    assert.deepEqual(remoteSessions(alpha), []);
+    const seen = remoteSessions({ ...alpha, machine: 'beta' });
+    const there = seen.find(s => s.id === 'cccc');
+    assert.equal(there.remote, 'alpha');
+    assert.equal(there.file, copied);
+    assert.equal(there.cwd, cccc.cwd);
+    assert.ok(there.lastUsed instanceof Date);
+    assert.throws(() => archiveSession(there), /on alpha; archive it there/);
+
+    // A half-written or unreadable index is skipped, not fatal.
+    fs.writeFileSync(path.join(folder, 'machines', 'broken.json'), '{"version":1,"sess');
+    const read = readMachines(folder);
+    assert.equal(read.machines.length, 1);
+    assert.equal(read.errors[0].file, 'broken.json');
+
+    // The settings: the test folder, the saved machine name, exclusions lowercased.
+    const settings = syncSettings({ machineName: 'My Laptop!', syncExclude: ['Customers'] });
+    assert.deepEqual(settings, { folder: process.env.CCNAV_SYNC_DIR, machine: 'My-Laptop-', exclude: ['customers'] });
+  } finally {
+    fs.rmSync(path.dirname(memory), { recursive: true, force: true });
+  }
+});
+
+test('other machines\' sessions show in the picker, and only w acts on them', async () => {
+  const { planSync, runSync, remoteSessions } = await import('../src/sync.mjs');
+  const folder = fs.mkdtempSync(path.join(root, 'sync-'));
+  runSync(planSync(listSessions(), { folder, machine: 'alpha', exclude: [] }));
+  const remote = remoteSessions({ folder, machine: 'beta' });
+  const sessions = [...listSessions(), ...remote];
+  let chosen = null;
+  const t = render(React.createElement(App, { sessions, isInstalled: () => true, onChoose: c => { chosen = c; } }));
+  try {
+    await wait();
+    assert.match(t.lastFrame(), /TITLE\s+MACHINE\s+BRANCH/);
+    assert.match(t.lastFrame(), /alpha/);
+    // Move to the first remote row.
+    const firstRemote = () => /›[^\n]*alpha/.test(t.lastFrame());
+    for (let i = 0; i < sessions.length && !firstRemote(); i++) { t.stdin.write('j'); await wait(); }
+    assert.ok(firstRemote(), 'reached a session from alpha');
+    assert.match(t.lastFrame(), /on alpha/);
+    for (const key of ['\r', 'f', 'n', 'x']) {
+      t.stdin.write(key); await wait();
+      assert.equal(chosen, null, `${JSON.stringify(key)} does nothing on another machine's session`);
+      assert.match(t.lastFrame(), /This session is on alpha\. Press w to continue it here/);
+    }
+    // w offers every agent, its own included, to continue it here.
+    t.stdin.write('w'); await wait();
+    assert.match(t.lastFrame(), /Switch ".*" to: 1\) . claude +2\) . codex +3\) . grok/);
+    t.stdin.write('1'); await wait();
+    assert.equal(chosen.action, 'switch');
+    assert.equal(chosen.target, 'claude');
+    assert.equal(chosen.session.remote, 'alpha');
+  } finally { t.unmount(); }
+});
+
+test('`ccnav sync --dry-run` reports and copies nothing; `ccnav sync` copies and saves its settings', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const bin = fileURLToPath(new URL('../bin/ccnav.mjs', import.meta.url));
+  const home = path.join(root, 'sync-cli-home');
+  const folder = path.join(root, 'sync-cli');
+  const run = (...a) => spawnSync(process.execPath, [bin, 'sync', ...a], { encoding: 'utf8', input: '', env: { ...process.env, CCNAV_HOME: home, CCNAV_SYNC_DIR: folder } });
+
+  let r = run('--dry-run');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /Sync folder: +.*sync-cli/);
+  assert.match(r.stdout, /Dry run: nothing was copied/);
+  assert.ok(!fs.existsSync(folder));
+
+  r = run();
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /Copied \d+ files .* and wrote the index/);
+  const config = JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8'));
+  assert.ok(config.machineName, 'the machine name is saved on the first sync');
+  assert.equal(config.syncFolder, undefined, 'a folder from CCNAV_SYNC_DIR is not saved');
+  assert.ok(fs.existsSync(path.join(folder, 'machines', `${config.machineName}.json`)));
+
+  r = run();
+  assert.match(r.stdout, /Nothing changed since the last sync/);
 });
 
 test('context size comes from the last request in the tail, for both agents', () => {

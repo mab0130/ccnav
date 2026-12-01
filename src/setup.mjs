@@ -10,6 +10,7 @@ import { INSTALL_PKG, INSTALL_SCRIPT, probeAgent, shellFunctionStatus } from './
 import { CACHE_FILE, CCNAV_HOME, humanTokens, money, parseSince, periodTotals } from './usage.mjs';
 import { AGENT_NAMES, HANDOFF_DIR } from './handoff.mjs';
 import { CONFIG_FILE, loadConfig } from './project.mjs';
+import { readMachines, syncSettings } from './sync.mjs';
 
 const h = React.createElement;
 export const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -50,6 +51,11 @@ export function Setup({ cache, refreshing = null, probe = probeAgent, shellStatu
   const [stats] = useState(agentStats);
   const [handoffs] = useState(() => folderStats(HANDOFF_DIR));
   const [config] = useState(() => { try { return loadConfig(); } catch (e) { return { error: e.message }; } });
+  // Every machine that has run `ccnav sync`, from the indexes in the sync folder (this one included).
+  const [sync] = useState(() => {
+    const settings = syncSettings(config.error ? {} : config);
+    return { settings, ...(settings.folder ? readMachines(settings.folder) : { machines: [], errors: [] }) };
+  });
 
   useEffect(() => {
     let live = true;
@@ -102,6 +108,14 @@ export function Setup({ cache, refreshing = null, probe = probeAgent, shellStatu
       pad(AGENT_NAMES[a] || a, 12), totals.map(t => cell(t.byAgent[a])).join('  '))),
     topModels.length ? dim('  top models, last 30 days') : null,
     ...topModels.map(m => h(Text, { key: m.model, wrap: 'truncate' }, `    ${pad(m.model, 32)}${money(m.cost).padStart(10)} ${humanTokens(m.tokens).padStart(7)}`)),
+    h(Text, null, ' '),
+    h(Text, { wrap: 'truncate' }, h(Text, { bold: true, color: 'cyan' }, 'Machines'),
+      dim(sync.settings.folder ? `  synced to ${shortPath(sync.settings.folder)}` : '  no sync folder: ccnav sync --folder <path>')),
+    ...(sync.machines.length ? [dim(`    ${pad('MACHINE', 18)}${'SESSIONS'.padStart(8)}  ${pad('LAST SYNC', 12)}${'COST'.padStart(10)}`)] : [dim('    no machine has run ccnav sync yet')]),
+    ...sync.machines.map(m => h(Text, { key: `machine-${m.machine}`, wrap: 'truncate' },
+      `    ${pad(m.machine + (m.machine === sync.settings.machine ? ' (this one)' : ''), 18)}${String(m.sessions.length).padStart(8)}  `
+      + `${pad(ago(new Date(m.syncedAt)), 12)}${money(m.sessions.reduce((n, e) => n + (e.cost || 0), 0)).padStart(10)}`)),
+    ...sync.errors.map(e => h(Text, { key: `err-${e.file}`, color: 'yellow', wrap: 'truncate' }, `    could not read ${e.file}: ${e.error}`)),
     h(Text, null, ' '),
     section('ccnav'),
     h(Text, { wrap: 'truncate' }, dim('  home      '), shortPath(CCNAV_HOME)),

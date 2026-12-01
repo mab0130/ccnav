@@ -21,7 +21,8 @@ const pad = (s, n) => {
   return s.length > n ? s.slice(0, Math.max(0, n - 1)) + '…' : s.padEnd(n);
 };
 const oneLine = s => String(s || '').replace(/\s+/g, ' ').trim();
-const keyOf = s => `${s.agent}:${s.id}`;
+// Another machine's copy of a session is a different row from this machine's, even with the same id.
+const keyOf = s => `${s.remote ? `${s.remote}:` : ''}${s.agent}:${s.id}`;
 
 // Model and context window come from the transcript's tail; tokens and cost from the last refresh.
 function usageLine(s) {
@@ -37,7 +38,8 @@ function usageLine(s) {
     parts.push(`${humanTokens(t.all)} tokens (in ${humanTokens(t.input)} · cache write ${humanTokens(t.write)}`
       + ` · cache read ${humanTokens(t.read)} · out ${humanTokens(t.output)})`);
     parts.push(`~${money(s.cost)}${s.costStale ? ', changed since the last refresh' : ''}`);
-  } else parts.push('cost: run ccnav refresh');
+  } else if (s.remote && s.cost != null) parts.push(`~${money(s.cost)} (from ${s.remote}'s last sync)`);
+  else parts.push('cost: run ccnav refresh');
   return parts.join('  ·  ');
 }
 const DAY = 86400 * 1000;
@@ -100,6 +102,7 @@ export function App({ sessions: initialSessions, onChoose, passthrough = [], ref
       const hits = new Map();
       for (const s of sessions) {
         if (controller.signal.aborted) return;
+        if (s.remote) continue;
         const snip = await searchTranscript(s, searchQuery, controller.signal);
         if (snip) hits.set(keyOf(s), snip);
       }
@@ -145,7 +148,7 @@ export function App({ sessions: initialSessions, onChoose, passthrough = [], ref
   const pruneTargets = useMemo(() => {
     const n = Number(days);
     if (!Number.isFinite(n) || n < 1) return [];
-    return rows.filter(s => Date.now() - s.lastUsed > n * DAY && !isMaybeLive(s));
+    return rows.filter(s => !s.remote && Date.now() - s.lastUsed > n * DAY && !isMaybeLive(s));
   }, [rows, days]);
 
   const sel = rows[Math.min(cursor, rows.length - 1)];
@@ -156,8 +159,9 @@ export function App({ sessions: initialSessions, onChoose, passthrough = [], ref
     const out = [];
     let i = 0;
     for (const g of groups) {
-      const label = `▾ ${g.cwd}  (${g.sessions.length}${g.exists ? '' : ', missing'})`;
-      out.push({ kind: 'dir', group: g, label, lines: Math.max(1, Math.ceil(label.length / Math.max(20, width))) });
+      const elsewhere = !g.exists && g.sessions.every(s => s.remote);
+      const label = `▾ ${g.cwd}  (${g.sessions.length}${g.exists ? '' : elsewhere ? ', not on this machine' : ', missing'})`;
+      out.push({ kind: 'dir', group: g, label, elsewhere, lines: Math.max(1, Math.ceil(label.length / Math.max(20, width))) });
       for (const s of g.sessions) out.push({ kind: 'session', session: s, index: i++, lines: 1 });
     }
     return out;
@@ -191,12 +195,19 @@ export function App({ sessions: initialSessions, onChoose, passthrough = [], ref
 
   const requireDir = () => {
     if (sel.cwdExists) return true;
-    flash(`Directory no longer exists: ${sel.cwd}`, 'red');
+    flash(sel.remote ? `${sel.cwd} is not on this machine, so it cannot be continued here yet.` : `Directory no longer exists: ${sel.cwd}`, 'red');
+    return false;
+  };
+
+  // Another machine's session can only be read or continued here with w; the rest needs it on this machine.
+  const requireLocal = () => {
+    if (!sel?.remote) return true;
+    flash(`This session is on ${sel.remote}. Press w to continue it here in any agent.`, 'yellow');
     return false;
   };
 
   const choose = (action, extra = {}) => {
-    if (!sel || !requireDir()) return;
+    if (!sel || (action !== 'switch' && !requireLocal()) || !requireDir()) return;
     onChoose({ action, session: sel, ...extra });
     exit();
   };
@@ -204,7 +215,8 @@ export function App({ sessions: initialSessions, onChoose, passthrough = [], ref
   // `w`: straight to the other agent when only one is installed, otherwise ask which.
   const startSwitch = () => {
     if (!sel || !requireDir()) return;
-    const others = AGENTS.filter(a => a !== sel.agent);
+    // From another machine, the same agent is a target too: it continues the conversation here.
+    const others = sel.remote ? [...AGENTS] : AGENTS.filter(a => a !== sel.agent);
     const installed = others.filter(a => isInstalled(a));
     const targets = installed.length ? installed : others;
     if (targets.length === 1) choose('switch', { target: targets[0] });
@@ -314,7 +326,7 @@ export function App({ sessions: initialSessions, onChoose, passthrough = [], ref
     else if (input === 'n') choose('new');
     else if (input === 'N') { onChoose({ action: 'new-project' }); exit(); }
     else if (input === 'w') startSwitch();
-    else if (input === 't' && sel && requireDir()) {
+    else if (input === 't' && sel && requireLocal() && requireDir()) {
       try {
         const p = providerOf(sel);
         // A new tab has nowhere to report an install prompt, so send them to enter instead.
@@ -330,7 +342,7 @@ export function App({ sessions: initialSessions, onChoose, passthrough = [], ref
     else if (input === 'c' && sel) {
       try { copyToClipboard(sel.id); flash(`Copied ${sel.id}`); } catch (e) { flash(`Copy failed: ${e.message}`, 'red'); }
     }
-    else if (input === 'x' && sel) {
+    else if (input === 'x' && sel && requireLocal()) {
       if (isMaybeLive(sel)) flash('Used in the last 10 minutes; it may still be open. Not archiving.', 'yellow');
       else setMode('confirm-archive');
     }
@@ -345,8 +357,10 @@ export function App({ sessions: initialSessions, onChoose, passthrough = [], ref
     else if (input === 'q' || key.escape) exit();
   });
 
-  const cTitle = Math.max(20, width - 4 - 2 - 14 - 10 - 10 - 7 - 9 - 9 - 7);
-  const header = pad('TITLE', cTitle) + ' ' + pad('BRANCH', 14) + ' '
+  // A MACHINE column appears once another machine's sessions are listed (after ccnav sync there).
+  const machineW = sessions.some(s => s.remote) ? 14 : 0;
+  const cTitle = Math.max(20, width - 4 - 2 - 14 - 10 - 10 - 7 - 9 - 9 - 7 - (machineW ? machineW + 1 : 0));
+  const header = pad('TITLE', cTitle) + ' ' + (machineW ? pad('MACHINE', machineW) + ' ' : '') + pad('BRANCH', 14) + ' '
     + pad('CREATED', 10) + ' ' + pad('LAST USED', 10) + ' ' + pad('SIZE', 7) + ' '
     + pad('CONTEXT', 9) + ' ' + 'COST'.padStart(9);
   const costed = rows.filter(s => s.cost != null);
@@ -413,26 +427,29 @@ export function App({ sessions: initialSessions, onChoose, passthrough = [], ref
     h(Text, { bold: true, dimColor: true }, '      ' + header),
     ...visible.map(it => {
       if (it.kind === 'dir') {
-        return h(Text, { key: 'dir:' + it.group.cwd, bold: true, color: it.group.exists ? 'cyan' : 'red', wrap: 'wrap' }, it.label);
+        return h(Text, { key: 'dir:' + it.group.cwd, bold: true, color: it.group.exists ? 'cyan' : it.elsewhere ? 'gray' : 'red', wrap: 'wrap' }, it.label);
       }
       const s = it.session;
       const p = providerOf(s);
       const active = it.index === cursor;
       const line = pad(oneLine(s.title || s.firstPrompt) || '(untitled)', cTitle) + ' '
-        + pad(s.branch, 14) + ' ' + pad(ago(s.created), 10) + ' ' + pad(ago(s.lastUsed), 10) + ' '
+        + (machineW ? pad(s.remote || '', machineW) + ' ' : '') + pad(s.branch, 14) + ' ' + pad(ago(s.created), 10) + ' ' + pad(ago(s.lastUsed), 10) + ' '
         + pad(humanSize(s.size), 7) + ' ' + pad(contextLabel(s.context), 9) + ' '
         + (s.cost == null ? '' : money(s.cost) + (s.costStale ? '+' : '')).padStart(9);
-      return h(Text, { key: keyOf(s), inverse: active, color: s.cwdExists ? undefined : 'red', wrap: 'truncate' },
+      // Other machines' sessions are dimmed; a missing folder is only red for this machine's own.
+      const missing = !s.cwdExists && !s.remote;
+      return h(Text, { key: keyOf(s), inverse: active, dimColor: Boolean(s.remote) && !active, color: missing ? 'red' : undefined, wrap: 'truncate' },
         (active ? '  › ' : '    '),
-        h(Text, { color: s.cwdExists ? p.color : 'red' }, p.glyph + ' '),
+        h(Text, { color: missing ? 'red' : p.color }, p.glyph + ' '),
         line);
     }),
     rows.length === 0 ? h(Text, { dimColor: true }, searching ? '  searching…' : '  no sessions match') : null,
     h(Box, { marginTop: 1, flexDirection: 'column', borderStyle: 'round', borderColor: 'gray', paddingX: 1 },
       sel ? [
         h(Text, { key: 'p', wrap: 'truncate' }, h(Text, { dimColor: true }, 'dir    '), sel.cwd,
-          sel.cwdExists ? '' : h(Text, { color: 'red' }, '  (missing)')),
+          sel.cwdExists ? '' : h(Text, { color: sel.remote ? 'gray' : 'red' }, sel.remote ? '  (not on this machine)' : '  (missing)')),
         h(Text, { key: 'i', wrap: 'truncate' }, h(Text, { dimColor: true }, 'id     '), sel.id,
+          sel.remote ? h(Text, { color: 'yellow' }, `  ·  on ${sel.remote}`) : null,
           h(Text, { dimColor: true }, `  ·  ${sel.agent}${sel.origin === 'desktop' ? ' (desktop/IDE)' : ''}`
             + `${sel.version ? ' ' + sel.version : ''}`
             + `  ·  started ${sel.created.toLocaleString()}  ·  last ${sel.lastUsed.toLocaleString()}`)),

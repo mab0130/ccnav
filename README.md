@@ -81,6 +81,7 @@ ccnav new myapp        new project: make <projects folder>/myapp, git init, star
 ccnav refresh          update token and cost totals from changed transcripts, then print them
 ccnav cost             print the totals from the last refresh
 ccnav cost --since 7d  the same, for the last 7 days only (--daily adds a per-day table)
+ccnav sync             back up this machine's sessions to OneDrive so other machines list them
 ccnav --version        print the installed version (also -v)
 ```
 
@@ -204,6 +205,49 @@ The new session starts with normal permission prompts. The original session is l
 untouched, so you can switch back by resuming it. Arguments given to ccnav still go to the
 agent, so `ccnav --model opus` then `w` on a Claude session passes `--model opus` to the
 other agent, which won't know that model.
+
+## Sync between machines
+
+`ccnav sync` copies this machine's sessions into a sync folder and writes an index of them. ccnav on
+every other machine that sees the same folder then lists them too, with the machine's name, so you no
+longer have to remember which computer you did the work on.
+
+```
+ccnav sync --dry-run              what would be copied, how much, and where; copies nothing
+ccnav sync                        copy what changed since the last sync, then update the index
+ccnav sync --folder D:\Sync       use (and remember) another folder
+ccnav sync --exclude Customers    never sync sessions whose folder contains "Customers" (remembered)
+```
+
+The folder defaults to `ccnav-sync` in your **personal** OneDrive (`%OneDriveConsumer%` on
+Windows, `~/Library/CloudStorage/OneDrive-Personal` on a Mac); a work OneDrive is never picked on
+its own. ccnav only writes files there and OneDrive uploads them, so a sync takes seconds and works
+offline. It only runs when you run it.
+
+```
+ccnav-sync/machines/<machine>.json                    the index: every session on that machine
+ccnav-sync/machines/<machine>/raw/<agent>/...         the session files, as under the agent's own folder
+ccnav-sync/machines/<machine>/memory/<agent>/...      Claude's CLAUDE.md and memory files, Grok's memory
+```
+
+- It is a one-way backup. Each machine writes only its own folder, so machines never conflict, and
+  nothing is ever deleted from it: an archived or deleted session keeps its last copy.
+- Only files that changed are copied, each under a temporary name and then renamed, so OneDrive never
+  uploads half a file. A file in use is skipped and tried again next time.
+- What is copied: Claude transcripts with their subagent folders, Codex rollouts with their subagent
+  rollouts, whole Grok session folders, and the memory files above. Codex's memory is a live SQLite
+  database and is left out. Nothing from the agents' own settings or sign-in files is copied.
+- The copies are the raw transcripts: everything the agents read and ran, including file contents,
+  command output and anything secret that passed through a session. They cannot be redacted, so
+  `--exclude` is the way to keep a folder's sessions off OneDrive.
+- The machine name is saved on the first sync, so renaming a computer does not split its history.
+
+In the picker, another machine's sessions are dimmed, with a **MACHINE** column, and their folder
+group says "not on this machine" when that folder does not exist here. They can be read but not
+resumed, forked or archived from here. `w` continues one on this machine in any agent, its own
+included: ccnav reads the backed-up transcript and starts a new session in the same folder (which has
+to exist on this machine) with the conversation handed over, as for switching agents. The setup screen
+(`S`) lists every machine that has synced, with its session count, last sync and cost.
 
 ## Where sessions come from
 

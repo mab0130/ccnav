@@ -38,6 +38,12 @@ usage:
       --since 7d         (refresh or cost) only usage from the last 7 days, or
       --since 2026-11-01 on or after a date; days are local calendar days
       --daily            (refresh or cost) add a cost-per-day table
+  ccnav sync             back up this machine's sessions to the sync folder (your
+                         personal OneDrive by default) and index them, so every
+                         machine's picker shows them; only runs when you ask
+      --dry-run          show what would be copied, and where, without copying
+      --folder <path>    use (and save) another sync folder
+      --exclude <text>   never sync sessions whose folder contains <text> (saved)
   ccnav --install-shell  add a shell function (PowerShell, zsh, bash or fish) so
                          your shell is left in the session's directory afterwards
   ccnav --version        print the installed version (also -v)
@@ -188,6 +194,63 @@ if (args[0] === 'cost') {
   process.exit(0);
 }
 
+// `ccnav sync`: a one-way copy of this machine's sessions and memory files into the sync folder.
+if (args[0] === 'sync') {
+  const { expandDir, loadConfig, saveConfig, CONFIG_FILE } = await import('../src/project.mjs');
+  const { ONEDRIVE_PATH_LIMIT, planSync, runSync, syncSettings } = await import('../src/sync.mjs');
+  const fail = message => { console.error(message); process.exit(1); };
+  let config;
+  try { config = loadConfig(); } catch (error) { fail(error.message); }
+  const valueOf = flag => {
+    const i = args.indexOf(flag);
+    if (i < 0) return null;
+    if (!args[i + 1]) fail(`${flag} needs a value`);
+    return args[i + 1];
+  };
+  const folderArg = valueOf('--folder');
+  const excludeArg = valueOf('--exclude');
+  if (folderArg) config = saveConfig({ syncFolder: expandDir(folderArg) });
+  if (excludeArg) config = saveConfig({ syncExclude: [...new Set([...(config.syncExclude || []), excludeArg])] });
+  const settings = syncSettings(config);
+  if (!settings.folder) fail('No personal OneDrive found on this machine. Choose a folder: ccnav sync --folder <path>');
+  const dry = args.includes('--dry-run');
+
+  const sessions = listSessions();
+  attachUsage(sessions);
+  const plan = planSync(sessions, settings);
+  const mb = n => `${(n / 1024 ** 2).toFixed(1)} MB`;
+  console.log(`Sync folder:  ${settings.folder}`);
+  console.log(`This machine: ${settings.machine}`);
+  if (settings.exclude.length) console.log(`Excluding sessions in folders containing: ${settings.exclude.join(', ')}`);
+  console.log(`\n${plan.entries.length} sessions${plan.excluded ? ` (${plan.excluded} excluded)` : ''}, ${plan.copies.length} files, ${mb(plan.bytes)}. `
+    + (plan.changed.length ? `${plan.changed.length} new or changed (${mb(plan.changedBytes)}) to copy.` : 'Nothing changed since the last sync.'));
+  console.log(`Longest path in the backup: ${plan.longest.length} characters`
+    + (plan.longest.length > ONEDRIVE_PATH_LIMIT ? `, over OneDrive's ${ONEDRIVE_PATH_LIMIT}, so this file will not upload: ${plan.longest}` : ''));
+  if (dry) {
+    const byFolder = new Map();
+    for (const e of plan.entries) {
+      const k = e.cwd.split(/[\\/]/).slice(0, 4).join(path.sep);
+      byFolder.set(k, (byFolder.get(k) || 0) + 1);
+    }
+    console.log('\nSessions by folder:');
+    for (const [k, n] of [...byFolder].sort((a, b) => b[1] - a[1])) console.log(`  ${String(n).padStart(4)}  ${shortPath(k)}`);
+    console.log('\nDry run: nothing was copied. Run ccnav sync to copy.');
+    process.exit(0);
+  }
+  // Remember where this machine syncs to, and under what name, so later syncs and a renamed computer stay put.
+  if (!config.machineName || (!config.syncFolder && !process.env.CCNAV_SYNC_DIR)) {
+    saveConfig({ machineName: settings.machine, ...(process.env.CCNAV_SYNC_DIR ? {} : { syncFolder: settings.folder }) });
+  }
+  fs.mkdirSync(settings.folder, { recursive: true });
+  const tty = process.stderr.isTTY;
+  const r = runSync(plan, { onProgress: (i, n) => { if (tty && (i % 20 === 0 || i === n)) process.stderr.write(`\rcopying ${i}/${n}`); } });
+  if (tty) process.stderr.write('\r\x1b[K');
+  console.log(`\nCopied ${r.copied} file${r.copied === 1 ? '' : 's'} (${mb(r.bytes)}) and wrote the index.`
+    + (r.failed.length ? ` ${r.failed.length} could not be read (in use?) and will be tried next time.` : ''));
+  console.log(`OneDrive uploads it in the background. Settings are in ${CONFIG_FILE}`);
+  process.exit(r.failed.length ? 2 : 0);
+}
+
 if (args.includes('--install-shell')) {
   const { shell, file, reload } = installShellFunction();
   console.log(`ccnav ${shell} function written to ${file}\nto use it now: ${reload}`);
@@ -200,6 +263,15 @@ const passthrough = args.filter(a => !OWN_FLAGS.has(a));
 const agents = AGENTS.filter(a => args.includes(`--${a}`));
 const sessions = listSessions(agents.length ? { agents } : {});
 const usageCache = attachUsage(sessions);
+// Other machines' sessions, from the indexes `ccnav sync` wrote there. Reading them never syncs anything.
+{
+  const { loadConfig } = await import('../src/project.mjs');
+  const { remoteSessions, syncSettings } = await import('../src/sync.mjs');
+  let config = {};
+  try { config = loadConfig(); } catch { /* reported by the commands that use it */ }
+  const settings = syncSettings(config);
+  if (settings.folder) sessions.push(...remoteSessions(settings).filter(s => !agents.length || agents.includes(s.agent)));
+}
 
 if (args.includes('--json')) {
   console.log(JSON.stringify(sessions, null, 2));
@@ -210,7 +282,8 @@ if (args.includes('--list')) {
   for (const s of sessions) {
     console.log([s.agent.padEnd(6), ago(s.lastUsed).padEnd(9), ago(s.created).padEnd(9), humanSize(s.size).padStart(6),
       contextLabel(s.context).padStart(9), (money(s.cost) + (s.costStale ? '+' : '')).padStart(9),
-      shortPath(s.cwd).padEnd(40), (s.title || s.firstPrompt).replace(/\s+/g, ' ').slice(0, 60)].join('  '));
+      shortPath(s.cwd).padEnd(40), (s.title || s.firstPrompt).replace(/\s+/g, ' ').slice(0, 60),
+      s.remote ? `on ${s.remote}` : ''].join('  ').trimEnd());
   }
   process.exit(0);
 }
