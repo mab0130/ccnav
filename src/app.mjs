@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Box, Text, useApp, useInput, useStdout } from 'ink';
-import { AGENTS, PROVIDERS, ago, humanSize, listSessions, providerOf } from './sessions.mjs';
+import { AGENTS, PROVIDERS, agentInstalled, ago, humanSize, listSessions, providerOf } from './sessions.mjs';
 import { archiveSession, copyToClipboard, hasCommand, isMaybeLive, openFolder, openInNewTab, searchTranscript } from './actions.mjs';
 import { attachUsage, contextLabel, humanTokens, loadUsageCache, money, refreshUsage, saveUsageCache, tokensOf } from './usage.mjs';
 import { Setup } from './setup.mjs';
@@ -68,7 +68,7 @@ const KEYS = [
   ['q  esc', 'quit'],
 ];
 
-const installedAgent = a => hasCommand(PROVIDERS[a].command);
+const installedAgent = a => agentInstalled(PROVIDERS[a]);
 
 // mode: list | filter | confirm-archive | prune-days | confirm-prune | switch-target
 export function App({ sessions: initialSessions, onChoose, passthrough = [], refreshedAt: refreshedAtProp = null, usageCache = null,
@@ -334,7 +334,7 @@ export function App({ sessions: initialSessions, onChoose, passthrough = [], ref
       try {
         const p = providerOf(sel);
         // A new tab has nowhere to report an install prompt, so send them to enter instead.
-        if (!hasCommand(p.command)) {
+        if (!agentInstalled(p)) {
           flash(`${p.command} is not installed — press enter to resume and ccnav will offer to install it.`, 'yellow');
           return;
         }

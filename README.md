@@ -40,30 +40,37 @@ On Windows, PowerShell 7 preserves forwarded arguments including quotes and shel
 
 ## Agents
 
-Sessions are listed whether or not the agent that wrote them is still installed, so an
-old machine's transcripts stay visible. Resuming one whose agent is missing offers to
-install it:
+`ccnav agents` shows which of the three agents are installed, with their versions and where they
+run from, and offers to install each missing one:
 
 ```
-codex is not installed. Install it now with "npm install -g @openai/codex"? (y/N)
+Agents on this machine:
+
+  ◆ Claude Code  2.1.334 (Claude Code)                ~\AppData\Roaming\npm\claude.cmd
+  ● Codex        codex-cli 0.172.0                    ~\AppData\Roaming\npm\codex.cmd
+  ▲ Grok         not installed
+
+grok is not installed. Install it now with "irm https://x.ai/cli/install.ps1 | iex"? (y/N)
 ```
 
-Answer `y` and ccnav runs that install, then launches the agent so you can sign in and
-finish its own setup. Answer `n` and nothing is installed. `claude` maps to
-`@anthropic-ai/claude-code` and `codex` to `@openai/codex`.
+It only runs when you ask, and it asks before each install. Answer `y` and ccnav runs that install;
+answer `n` and nothing is installed. Without a terminal it just prints the install commands. The same
+offer comes up when you resume a session, or start one, with an agent that is missing; the agent then
+launches so you can sign in and finish its own setup.
 
-Grok is not on npm; it installs from xAI's own script. ccnav prints that command rather than
-piping a downloaded script into a shell for you:
+| Agent | Installed with |
+|---|---|
+| Claude Code | `npm install -g @anthropic-ai/claude-code` |
+| Codex | `npm install -g @openai/codex` |
+| Grok | xAI's installer: `irm https://x.ai/cli/install.ps1 \| iex` on Windows, `curl -fsSL https://x.ai/cli/install.sh \| bash` on macOS and Linux |
 
-```
-irm https://x.ai/cli/install.ps1 | iex              # Windows PowerShell
-curl -fsSL https://x.ai/cli/install.sh | bash       # macOS and Linux
-```
+Sessions are listed whether or not the agent that wrote them is still installed, so an old
+machine's transcripts stay visible.
 
-That installer puts Grok in `~/.grok/bin` (or `$GROK_HOME/bin`), and ccnav launches it from
-there by its full path. An unrelated npm package, `grok-cli`, also installs a `grok` command,
-which runs Claude Code through a proxy; ccnav only falls back to whatever `grok` is on PATH
-when `~/.grok/bin` has none.
+Grok's installer puts it in `~/.grok/bin` (or `$GROK_HOME/bin`), and ccnav counts Grok as
+installed only from there, launching it by its full path. An unrelated npm package, `grok-cli`,
+also installs a `grok` command, which runs Claude Code through a proxy; ccnav never runs that one,
+and `ccnav agents` says when it is on PATH.
 
 ## Use
 
@@ -81,6 +88,7 @@ ccnav new myapp        new project: make <projects folder>/myapp, git init, star
 ccnav refresh          update token and cost totals from changed transcripts, then print them
 ccnav cost             print the totals from the last refresh
 ccnav cost --since 7d  the same, for the last 7 days only (--daily adds a per-day table)
+ccnav agents           which agents are installed; offers to install missing ones
 ccnav sync             back up this machine's sessions to OneDrive so other machines list them
 ccnav --version        print the installed version (also -v)
 ```

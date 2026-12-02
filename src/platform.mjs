@@ -125,50 +125,68 @@ export function askUser(question, { keepCase = false } = {}) {
   });
 }
 
-// Offers to install the agent when it is missing. Resolves true if it is on PATH afterwards.
-// The agent's own first-run login/setup then runs as usual when it launches.
-export async function ensureAgent(cmd) {
-  if (has(cmd)) return true;
+// How to install an agent: npm for Claude Code and Codex, xAI's own script for Grok. Null when unknown.
+// `label` is what the person is shown and asked about; `run` is exactly that, as [file, args].
+export function installCommand(agent) {
+  const pkg = INSTALL_PKG[agent];
+  if (pkg) {
+    return { npm: true, label: `npm install -g ${pkg}`,
+      run: IS_WIN ? windowsCommand('npm', ['install', '-g', pkg]) : ['npm', ['install', '-g', pkg]] };
+  }
+  const script = INSTALL_SCRIPT[agent];
+  if (script) {
+    return { npm: false, label: script,
+      run: IS_WIN ? [has('pwsh') ? 'pwsh' : 'powershell.exe', ['-NoLogo', '-NoProfile', '-Command', script]] : ['bash', ['-c', script]] };
+  }
+  return null;
+}
 
-  const pkg = INSTALL_PKG[cmd];
-  if (!pkg) {
-    console.error(`${cmd} was not found${path.isAbsolute(cmd) ? '' : ' on PATH'}.${hint(path.basename(cmd, path.extname(cmd)))}`);
+// Offers to install the agent when it is missing, and runs the install only on a yes. Resolves true if
+// it is installed afterwards. `isInstalled` is the agent's own check (Grok counts only from its own
+// folder); by default, whether `cmd` is on PATH. The agent's first-run login then runs when it launches.
+export async function ensureAgent(cmd, { agent = path.basename(cmd, path.extname(cmd)), isInstalled = () => has(cmd) } = {}) {
+  if (isInstalled()) return true;
+
+  const how = installCommand(agent);
+  if (!how) {
+    console.error(`${cmd} was not found${path.isAbsolute(cmd) ? '' : ' on PATH'}.`);
     return false;
   }
   // Without a terminal there is nobody to answer the prompt (e.g. piped output).
   if (!process.stdin.isTTY) {
-    console.error(`${cmd} is not installed.${hint(cmd)}`);
+    console.error(`${agent} is not installed. Install it: ${how.label}`);
     return false;
   }
-  if (!has('npm')) {
-    console.error(`${cmd} is not installed, and npm is not available to install it.`);
-    console.error(`Install Node.js 20 or later, then run: npm install -g ${pkg}`);
+  if (how.npm && !has('npm')) {
+    console.error(`${agent} is not installed, and npm is not available to install it.`);
+    console.error(`Install Node.js 20 or later, then run: ${how.label}`);
     return false;
   }
 
-  const answer = await askUser(`\n${cmd} is not installed. Install it now with "npm install -g ${pkg}"? (y/N) `);
+  const answer = await askUser(`\n${agent} is not installed. Install it now with "${how.label}"? (y/N) `);
   if (answer !== 'y' && answer !== 'yes') {
-    console.log(`Skipped. You can install it later: npm install -g ${pkg}`);
+    console.log(`Skipped. You can install it later: ${how.label}`);
     return false;
   }
 
-  console.log(`\nnpm install -g ${pkg}\n`);
-  const [installer, installArgs] = IS_WIN
-    ? windowsCommand('npm', ['install', '-g', pkg])
-    : ['npm', ['install', '-g', pkg]];
+  console.log(`\n${how.label}\n`);
+  const [installer, installArgs] = how.run;
   const r = spawnSync(installer, installArgs, { stdio: 'inherit' });
   if (r.error || r.status !== 0) {
-    console.error(`\nInstall failed${r.error ? `: ${r.error.message}` : ` (npm exited with ${r.status})`}.`);
-    console.error(`If it was a permissions error, npm's global folder is not writable by you.`);
-    console.error(`Check where it points with: npm prefix -g`);
+    console.error(`\nInstall failed${r.error ? `: ${r.error.message}` : ` (exited with ${r.status})`}.`);
+    if (how.npm) {
+      console.error(`If it was a permissions error, npm's global folder is not writable by you.`);
+      console.error(`Check where it points with: npm prefix -g`);
+    }
     return false;
   }
-  if (!has(cmd)) {
-    console.error(`\n${pkg} installed, but "${cmd}" is still not on PATH.`);
-    console.error(`npm's global bin folder is probably not in PATH. Find it with: npm prefix -g`);
+  if (!isInstalled()) {
+    console.error(how.npm
+      ? `\nThe install finished, but "${cmd}" is still not on PATH. npm's global bin folder is probably not in PATH; find it with: npm prefix -g`
+      : `\nThe installer finished, but ${agent} is not where ccnav looks for it yet. Open a new terminal and try again.`);
     return false;
   }
-  console.log(`\n${cmd} installed.\n`);
+  console.log(`\n${agent} installed.\n`);
   return true;
 }
 

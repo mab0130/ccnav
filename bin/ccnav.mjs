@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { AGENTS, PROVIDERS, ago, humanSize, listSessions, providerOf, shortPath } from '../src/sessions.mjs';
+import { AGENTS, PROVIDERS, agentInstalled, ago, ensureProvider, humanSize, listSessions, providerOf, shortPath } from '../src/sessions.mjs';
 import { askUser, ensureAgent, installShellFunction, launchAgent, reportCwd } from '../src/actions.mjs';
 import { CACHE_FILE, attachUsage, contextLabel, loadUsageCache, money, parseSince, refreshUsage, saveUsageCache, summaryLines } from '../src/usage.mjs';
 
@@ -44,6 +44,9 @@ usage:
       --dry-run          show what would be copied, and where, without copying
       --folder <path>    use (and save) another sync folder
       --exclude <text>   never sync sessions whose folder contains <text> (saved)
+  ccnav agents           show which agents are installed, and offer to install each
+                         missing one (npm for Claude Code and Codex, xAI's script
+                         for Grok); asks before running anything
   ccnav --install-shell  add a shell function (PowerShell, zsh, bash or fish) so
                          your shell is left in the session's directory afterwards
   ccnav --version        print the installed version (also -v)
@@ -80,7 +83,7 @@ if (args[0] === 'here') {
   const named = AGENTS.find(a => rest.includes(`--${a}`));
   const extra = rest.filter(a => a !== '--' && !AGENTS.some(x => a === `--${x}`));
   const provider = PROVIDERS[named || await chooseAgent(process.cwd(), 'ccnav here')];
-  if (!await ensureAgent(provider.command)) process.exit(127);
+  if (!await ensureProvider(provider)) process.exit(127);
   const argv = [...provider.AUTO_ARGS, ...extra];
   console.log(`\n\u2192 ${process.cwd()}\n\u2192 ${provider.command} ${argv.join(' ')}\n`);
   process.exit(await launchAgent(provider.command, process.cwd(), argv));
@@ -131,7 +134,7 @@ async function newProject(rest, { nameFromArgs = true } = {}) {
   if (fs.existsSync(dir)) fail(`${dir} already exists, and ccnav new only starts new projects. To work in it: cd there and run ccnav here`);
 
   const provider = PROVIDERS[named || await chooseAgent(dir, 'ccnav new')];
-  if (!await ensureAgent(provider.command)) process.exit(127);
+  if (!await ensureProvider(provider)) process.exit(127);
 
   try {
     fs.mkdirSync(projectsDir, { recursive: true });
@@ -251,6 +254,33 @@ if (args[0] === 'sync') {
   process.exit(r.failed.length ? 2 : 0);
 }
 
+// `ccnav agents`: which agents are installed, and an offer to install each missing one. Runs only when asked.
+if (args[0] === 'agents') {
+  const { probeAgent, installCommand, hasCommand } = await import('../src/platform.mjs');
+  const { AGENT_NAMES } = await import('../src/handoff.mjs');
+  const missing = AGENTS.filter(a => !agentInstalled(PROVIDERS[a]));
+  const found = await Promise.all(AGENTS.map(a => (missing.includes(a) ? null : probeAgent(PROVIDERS[a].command))));
+  console.log('Agents on this machine:\n');
+  AGENTS.forEach((a, i) => {
+    const p = PROVIDERS[a];
+    const name = `${p.glyph} ${(AGENT_NAMES[a] || a).padEnd(12)}`;
+    if (missing.includes(a)) {
+      // Grok only counts from its own folder; say so when some other `grok` is on PATH.
+      const other = p.isInstalled && hasCommand(a) ? `  (a different "${a}" command is on PATH; it is not this one)` : '';
+      console.log(`  ${name} not installed${other}`);
+    } else console.log(`  ${name} ${(found[i]?.version || 'installed').padEnd(36)} ${found[i]?.path ? shortPath(found[i].path) : ''}`);
+  });
+  if (!missing.length) { console.log('\nAll agents are installed.'); process.exit(0); }
+  if (!process.stdin.isTTY) {
+    console.log('\nTo install the missing ones:');
+    for (const a of missing) console.log(`  ${installCommand(a)?.label || `install ${a} yourself`}`);
+    process.exit(1);
+  }
+  let left = 0;
+  for (const a of missing) if (!await ensureProvider(PROVIDERS[a])) left++;
+  process.exit(left ? 1 : 0);
+}
+
 if (args.includes('--install-shell')) {
   const { shell, file, reload } = installShellFunction();
   console.log(`ccnav ${shell} function written to ${file}\nto use it now: ${reload}`);
@@ -308,7 +338,7 @@ if (action === 'new-project') await newProject(passthrough, { nameFromArgs: fals
 if (action === 'switch') {
   const { AGENT_NAMES, handoffMarkdown, handoffPrompt, writeHandoff } = await import('../src/handoff.mjs');
   const target = PROVIDERS[choice.target || AGENTS.find(a => a !== session.agent)];
-  if (!await ensureAgent(target.command)) process.exit(127);
+  if (!await ensureProvider(target)) process.exit(127);
   console.log(`\nReading the ${AGENT_NAMES[session.agent]} transcript (${humanSize(session.size)})...`);
   let entries;
   try { entries = await providerOf(session).readConversation(session); }
@@ -326,7 +356,7 @@ const provider = providerOf(session);
 const agentArgs = provider.launchArgs(action, session, passthrough);
 
 // The agent may not be installed yet; offer to install it rather than just failing.
-if (!await ensureAgent(provider.command)) process.exit(127);
+if (!await ensureProvider(provider)) process.exit(127);
 
 reportCwd(session.cwd);
 console.log(`\n→ ${session.cwd}\n→ ${provider.command} ${agentArgs.join(' ')}\n`);

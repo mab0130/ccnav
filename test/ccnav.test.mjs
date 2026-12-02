@@ -448,6 +448,49 @@ test('`ccnav sync --dry-run` reports and copies nothing; `ccnav sync` copies and
   assert.match(r.stdout, /Nothing changed since the last sync/);
 });
 
+test('ccnav agents lists each agent and how to install the missing ones; Grok counts only from its own folder', async () => {
+  const { installCommand, ensureAgent } = await import('../src/platform.mjs');
+  const grok = await import('../src/providers/grok.mjs');
+  const { agentInstalled } = await import('../src/sessions.mjs');
+
+  assert.equal(installCommand('claude').label, 'npm install -g @anthropic-ai/claude-code');
+  assert.equal(installCommand('codex').label, 'npm install -g @openai/codex');
+  assert.match(installCommand('grok').label, /^(irm https:\/\/x\.ai\/cli\/install\.ps1 \| iex|curl -fsSL https:\/\/x\.ai\/cli\/install\.sh \| bash)$/);
+  assert.equal(installCommand('grok').npm, false);
+  assert.equal(installCommand('nope'), null);
+
+  // Whatever `grok` may be on PATH, Grok is installed only once its own binary is in $GROK_HOME/bin.
+  const bin = path.join(process.env.GROK_HOME, 'bin', process.platform === 'win32' ? 'grok.exe' : 'grok');
+  assert.equal(agentInstalled(grok), false);
+  fs.mkdirSync(path.dirname(bin), { recursive: true });
+  fs.writeFileSync(bin, '');
+  try {
+    assert.equal(agentInstalled(grok), true);
+    assert.equal(grok.command, bin, 'launched by its full path once installed');
+  } finally { fs.rmSync(path.dirname(bin), { recursive: true, force: true }); }
+  assert.equal(grok.isInstalled(), false);
+
+  // No terminal: nothing is asked or run, the install command is printed.
+  const saved = process.stdin.isTTY;
+  const errors = [];
+  const origError = console.error;
+  console.error = m => errors.push(String(m));
+  try {
+    process.stdin.isTTY = false;
+    assert.equal(await ensureAgent('grok', { agent: 'grok', isInstalled: () => false }), false);
+  } finally { process.stdin.isTTY = saved; console.error = origError; }
+  assert.match(errors.join('\n'), /grok is not installed\. Install it: (irm|curl) /);
+
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const cli = fileURLToPath(new URL('../bin/ccnav.mjs', import.meta.url));
+  const r = spawnSync(process.execPath, [cli, 'agents'], { encoding: 'utf8', input: '' });
+  assert.equal(r.status, 1, 'an agent is missing');
+  assert.match(r.stdout, /Agents on this machine:/);
+  assert.match(r.stdout, /Grok\s+not installed/);
+  assert.match(r.stdout, /To install the missing ones:\n(.*\n)*\s+(irm|curl) .*x\.ai\/cli\/install/);
+});
+
 test('context size comes from the last request in the tail, for both agents', () => {
   const byId = Object.fromEntries(listSessions().map(s => [s.id, s]));
   assert.equal(byId.cccc.model, 'claude-opus-5-5');

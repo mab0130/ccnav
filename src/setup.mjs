@@ -6,7 +6,7 @@ import path from 'node:path';
 import React, { useEffect, useState } from 'react';
 import { Box, Text } from 'ink';
 import { AGENTS, PROVIDERS, ago, humanSize, listSessions, shortPath } from './sessions.mjs';
-import { INSTALL_PKG, INSTALL_SCRIPT, probeAgent, shellFunctionStatus } from './platform.mjs';
+import { installCommand, probeAgent, shellFunctionStatus } from './platform.mjs';
 import { CACHE_FILE, CCNAV_HOME, humanTokens, money, parseSince, periodTotals } from './usage.mjs';
 import { AGENT_NAMES, HANDOFF_DIR } from './handoff.mjs';
 import { CONFIG_FILE, loadConfig } from './project.mjs';
@@ -18,7 +18,7 @@ const pad = (s, n) => {
   s = String(s ?? '');
   return s.length > n ? s.slice(0, Math.max(0, n - 1)) + '…' : s.padEnd(n);
 };
-const installHint = a => (INSTALL_PKG[a] ? `npm install -g ${INSTALL_PKG[a]}` : INSTALL_SCRIPT[a] || '');
+const installHint = a => installCommand(a)?.label || '';
 
 function folderStats(dir) {
   let files = 0, bytes = 0;
@@ -60,7 +60,8 @@ export function Setup({ cache, refreshing = null, probe = probeAgent, shellStatu
   useEffect(() => {
     let live = true;
     for (const a of AGENTS) {
-      Promise.resolve().then(() => probe(PROVIDERS[a].command))
+      // An agent with its own check (Grok) that fails it is not run at all: whatever is on PATH may not be it.
+      Promise.resolve().then(() => (PROVIDERS[a].isInstalled && !PROVIDERS[a].isInstalled() ? { path: null, version: null } : probe(PROVIDERS[a].command)))
         .catch(() => ({ path: null, version: null }))
         .then(r => { if (live) setFound(x => ({ ...x, [a]: r })); });
     }

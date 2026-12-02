@@ -1,4 +1,5 @@
 import os from 'node:os';
+import { ensureAgent, hasCommand } from './platform.mjs';
 import * as claude from './providers/claude.mjs';
 import * as codex from './providers/codex.mjs';
 import * as grok from './providers/grok.mjs';
@@ -20,6 +21,12 @@ export function listSessions({ agents = AGENTS, onError = reportError } = {}) {
   }
   return out.sort((a, b) => b.lastUsed - a.lastUsed);
 }
+
+// Whether an agent is installed: its own check where it has one (Grok), otherwise its command on PATH.
+export const agentInstalled = p => (p.isInstalled ? p.isInstalled() : hasCommand(p.command));
+
+// Offers to install a missing agent; true once it is installed. Read p.command afterwards: it can change.
+export const ensureProvider = p => ensureAgent(p.command, { agent: p.agent, isInstalled: () => agentInstalled(p) });
 
 export function providerOf(session) {
   return PROVIDERS[session.agent] || PROVIDERS.claude;

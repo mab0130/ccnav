@@ -19,10 +19,15 @@ export const ARCHIVE_ROOT = path.join(HOME_DIR, 'ccnav-archive');
 const ACTIVE_FILE = path.join(HOME_DIR, 'active_sessions.json');
 const CONVERSATION = 'updates.jsonl';
 
-// Grok installs its own binary here. An unrelated npm package also puts a `grok` command on PATH,
-// so this one is launched by its full path whenever it exists.
+// Grok installs its own binary here. An unrelated npm package also puts a `grok` command on PATH, so
+// Grok only counts as installed from this folder, and is always launched from it by its full path.
 const OWN_BIN = path.join(HOME_DIR, 'bin', process.platform === 'win32' ? 'grok.exe' : 'grok');
-export const command = fs.existsSync(OWN_BIN) ? OWN_BIN : 'grok';
+export let command = fs.existsSync(OWN_BIN) ? OWN_BIN : 'grok';
+export function isInstalled() {
+  const yes = fs.existsSync(OWN_BIN);
+  if (yes) command = OWN_BIN; // installed since ccnav started
+  return yes;
+}
 
 const readJson = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
 const updateOf = r => r?.params?.update;
